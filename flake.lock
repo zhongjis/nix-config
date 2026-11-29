@@ -21,11 +21,11 @@
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1795944314,
-        "narHash": "sha256-aSNTMQ1SDQvo+QK+o06YeG/TrxLBq2sTY8yJEEUor2s=",
+        "lastModified": 1795944443,
+        "narHash": "sha256-5q6gVaBskq3gY581f1+UgqNKYvQco/eesqdKsOVxSkA=",
         "ref": "refs/heads/main",
-        "rev": "c41862804236649392a9c4cbe3b633ed086a0e05",
-        "revCount": 307,
+        "rev": "251571bcc7e37b5bd37ea73ba4ca33a1b0120f8f",
+        "revCount": 308,
         "type": "git",
         "url": "ssh://git@github.com/zhongjis/agent-skills.git"
       },
