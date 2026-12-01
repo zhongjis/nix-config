@@ -33,21 +33,25 @@ original=("$cmd" "$@")
 while [ "$#" -gt 0 ]; do
   flag="$1"
   case "$cmd:$flag" in
-    recall:-t | recall:--topic) set_str topic "$2" ;;
-    recall:-l | recall:--limit) set_json limit "$2" ;;
-    recall:-k | recall:--keyword) set_str keyword "$2" ;;
-    recall:-p | recall:--project) set_str project "$2" ;;
-    store:-t | store:--topic) set_str topic "$2" ;;
-    store:-c | store:--content | update:-c | update:--content) set_str content "$2" ;;
-    store:-i | store:--importance | update:-i | update:--importance) set_str importance "$2" ;;
-    store:-k | store:--keywords | update:-k | update:--keywords) set_json keywords "$(keywords "$2")" ;;
-    recall:-* | store:-* | update:-* | forget:-* | topics:-*) fallback "${original[@]}" ;;
-    recall:*) set_str query "$flag"; shift; continue ;;
-    update:* | forget:*) set_str id "$flag"; shift; continue ;;
+    recall:-* | store:-* | update:-* | forget:-* | topics:-*)
+      [ "$#" -ge 2 ] || fallback "${original[@]}"
+      case "$cmd:$flag" in
+        recall:-t | recall:--topic) set_str topic "$2" ;;
+        recall:-l | recall:--limit) set_json limit "$2" ;;
+        recall:-k | recall:--keyword) set_str keyword "$2" ;;
+        recall:-p | recall:--project) set_str project "$2" ;;
+        store:-t | store:--topic) set_str topic "$2" ;;
+        store:-c | store:--content | update:-c | update:--content) set_str content "$2" ;;
+        store:-i | store:--importance | update:-i | update:--importance) set_str importance "$2" ;;
+        store:-k | store:--keywords | update:-k | update:--keywords) set_json keywords "$(keywords "$2")" ;;
+        *) fallback "${original[@]}" ;;
+      esac
+      shift 2
+      ;;
+    recall:*) set_str query "$flag"; shift ;;
+    update:* | forget:*) set_str id "$flag"; shift ;;
     *) fallback "${original[@]}" ;;
   esac
-  [ "$#" -ge 2 ] || fallback "${original[@]}"
-  shift 2
 done
 
 request="$(jq -cn --arg tool "$tool" --argjson args "$args" \
