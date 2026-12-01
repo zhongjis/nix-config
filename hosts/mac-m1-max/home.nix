@@ -23,6 +23,7 @@
     darwin.enable = true;
   };
   myHomeManager.aiProfile = "work";
+  programs.icm.daemon.enable = true;
   myHomeManager.obsidian.enable = true;
   myHomeManager.secretspec.enable = true;
   myHomeManager.services.open-design.enable = true;

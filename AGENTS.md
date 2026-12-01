@@ -65,8 +65,9 @@ Run from the repo root:
 
 ## ICM HOME MANAGER
 
-- [The ICM custom module](custom-home-manager-options/icm/default.nix) owns shared agent integration configuration and the optional Linux HTTP user service; its default package comes from `inputs.llm-agents`.
-- The loopback-only daemon publishes `$XDG_CONFIG_HOME/icm/daemon.json` with its MCP URL and absolute database path, matching service `--db`. Nonempty `settings.store.path` resolves against home; otherwise it uses `$XDG_DATA_HOME/icm/memories.db`. CLI settings and standalone extraction defaults remain untouched. [Framework home](hosts/framework-16/home.nix) enables it.
+- [The ICM custom module](custom-home-manager-options/icm/default.nix) owns shared agent MCP/rules/skills/read-hook configuration, daily pruning (`icm-prune`), and the shared HTTP/MCP user daemon (`systemd` on Linux, `launchd` on macOS); its default package comes from `inputs.llm-agents`.
+- The loopback-only daemon runs `serve --compact --http` and publishes `$XDG_CONFIG_HOME/icm/daemon.json` with its MCP URL and absolute database path, matching service `--db`. Nonempty `settings.store.path` resolves against home; otherwise it uses the platform default (`$XDG_DATA_HOME/icm/memories.db` on Linux, `~/Library/Application Support/dev.icm.icm/memories.db` on macOS). [Framework home](hosts/framework-16/home.nix) and [Mac home](hosts/mac-m1-max/home.nix) enable it.
+- Claude Code, Codex, and Antigravity connect directly over Streamable HTTP MCP (`http://127.0.0.1:9876/mcp`); Pi connects via stdio `icm serve --compact --http-proxy`. Read hooks (`SessionStart`, `UserPromptSubmit`) pass `--no-embeddings`; noisy `PostToolUse` scraping is off.
 - Verify module configuration without activation: `nix eval --impure --raw --expr '(import ./tests/icm.nix).drvPath'` ([regression check](tests/icm.nix)).
 - Migrating a host's icm database to the `intfloat/multilingual-e5-base` embedding model: follow the user-invoked [`icm-migrate` skill](.agents/skills/icm-migrate/SKILL.md).
 

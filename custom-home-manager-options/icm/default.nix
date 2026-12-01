@@ -1,20 +1,27 @@
 {
   config,
   lib,
+  options,
   pkgs,
   inputs ? {},
   ...
 }: let
-  inherit (pkgs.stdenv.hostPlatform) system;
+  inherit (pkgs.stdenv.hostPlatform) system isDarwin isLinux;
   cfg = config.programs.icm;
   tomlFormat = pkgs.formats.toml {};
   configuredDatabase = cfg.settings.store.path or "";
+  defaultDatabase =
+    if isDarwin
+    then "${config.home.homeDirectory}/Library/Application Support/dev.icm.icm/memories.db"
+    else "${config.xdg.dataHome}/icm/memories.db";
   daemonDatabase =
     if configuredDatabase == ""
-    then "${config.xdg.dataHome}/icm/memories.db"
+    then defaultDatabase
     else if lib.hasPrefix "/" configuredDatabase
     then configuredDatabase
     else "${config.home.homeDirectory}/${configuredDatabase}";
+  daemonBaseUrl = "http://${cfg.daemon.address}";
+  daemonUrl = "${daemonBaseUrl}/mcp";
 
   defaultIcmPackage =
     if inputs ? llm-agents
@@ -29,42 +36,44 @@
   anyIntegrationEnabled = claudeEnabled || codexEnabled || piEnabled || agyEnabled || opencodeEnabled;
   anyEnabled = anyIntegrationEnabled || cfg.daemon.enable;
 
-  # Stable profile path, not a /nix/store path, so hooks survive package bumps.
-  # Also the marker that identifies icm-owned hook entries for removal.
+  # Stable profile path, not a /nix/store path, so hooks and MCP configs survive package bumps.
+  # Also the prefix that identifies icm-owned hook entries for updates and removal.
   icmBin = "${config.home.profileDirectory}/bin/icm";
-  hookMarker = "${icmBin} hook ";
+  hookPrefix = "${icmBin} ";
 
-  hookEntry = event: matcher:
+  hookEntry = args: matcher:
     {
       hooks = [
         {
           type = "command";
-          command = "${hookMarker}${event}";
+          command = "${icmBin} ${args}";
         }
       ];
     }
     // lib.optionalAttrs (matcher != null) {inherit matcher;};
 
+  # Read hooks use --no-embeddings so SessionStart/UserPromptSubmit never pay a cold ONNX load.
+  # PostToolUse is intentionally omitted: raw tool scraping floods the store and leaves
+  # unprocessed pending_extractions; agents write curated facts and memoirs via ICM MCP instead.
   claudeHooks = {
-    SessionStart = [(hookEntry "start" null)];
-    PreToolUse = [(hookEntry "pre" "Bash")];
-    PostToolUse = [(hookEntry "post" null)];
-    UserPromptSubmit = [(hookEntry "prompt" null)];
-    PreCompact = [(hookEntry "compact" null)];
-    SessionEnd = [(hookEntry "end" null)];
+    SessionStart = [(hookEntry "--no-embeddings hook start" null)];
+    PreToolUse = [(hookEntry "hook pre" "Bash")];
+    UserPromptSubmit = [(hookEntry "--no-embeddings hook prompt" null)];
+    PreCompact = [(hookEntry "hook compact" null)];
+    SessionEnd = [(hookEntry "hook end" null)];
   };
 
   # No PostToolUse: Codex fires it on every shell command and floods the store (icm #288).
   codexHooks = {
-    SessionStart = [(hookEntry "start" null)];
-    PreToolUse = [(hookEntry "pre" "Bash")];
-    UserPromptSubmit = [(hookEntry "prompt" null)];
+    SessionStart = [(hookEntry "--no-embeddings hook start" null)];
+    PreToolUse = [(hookEntry "hook pre" "Bash")];
+    UserPromptSubmit = [(hookEntry "--no-embeddings hook prompt" null)];
   };
 
-  # Strips every icm-owned entry (matched by hookMarker), then re-adds the wanted
-  # ones when enabled. Other hooks and keys are left untouched.
+  # Strips every icm-owned entry (matched by profile binary prefix + " hook "), then re-adds
+  # the wanted ones when enabled. Other hooks and keys are left untouched.
   mergeHooksFilter = pkgs.writeText "icm-merge-hooks.jq" ''
-    def isIcm: any((.hooks // [])[]; ((.command // "") | type) == "string" and ((.command // "") | startswith($marker)));
+    def isIcm: any((.hooks // [])[]; ((.command // "") | type) == "string" and ((.command // "") | startswith($prefix)) and ((.command // "") | contains(" hook ")));
     (has("hooks")) as $hadHooks
     | .hooks = ((.hooks // {}) | with_entries(
         if (.value | type) == "array" and (.value | any(isIcm))
@@ -88,7 +97,7 @@
       if [ -f "$icm_file" ]; then
         icm_tmp="$(mktemp)"
         ${lib.getExe pkgs.jq} \
-          --arg marker ${lib.escapeShellArg hookMarker} \
+          --arg prefix ${lib.escapeShellArg hookPrefix} \
           --argjson enable ${lib.boolToString enable} \
           --argjson entries ${lib.escapeShellArg (builtins.toJSON entries)} \
           -f ${mergeHooksFilter} "$icm_file" > "$icm_tmp"
@@ -101,56 +110,89 @@
     fi
   '';
 
-  # Pi talks to the daemon through `icm-mcp`: one model load in the daemon instead of
-  # one per `icm` CLI call. Hosts without the daemon use the CLI directly.
-  piMcp = cfg.daemon.enable && pkgs.stdenv.hostPlatform.isLinux;
+  claudeMcpServer =
+    if cfg.daemon.enable
+    then {
+      type = "http";
+      url = daemonUrl;
+    }
+    else {
+      type = "stdio";
+      command = icmBin;
+      args = ["serve" "--compact"];
+    };
+
+  mergeClaudeMcpFilter = pkgs.writeText "icm-merge-claude-mcp.jq" ''
+    (has("mcpServers")) as $hadMcp
+    | if $enable
+      then .mcpServers = ((.mcpServers // {}) + {icm: $server})
+      else
+        if (.mcpServers | type) == "object" then del(.mcpServers.icm) else . end
+        | if (.mcpServers == {}) and ($hadMcp | not) then del(.mcpServers) else . end
+      end
+  '';
+
+  mergeClaudeMcpScript = file: enable: server: ''
+    icm_file=${lib.escapeShellArg file}
+    if [ -f "$icm_file" ] || ${lib.boolToString enable}; then
+      if [ ! -e "$icm_file" ]; then
+        $DRY_RUN_CMD mkdir -p "$(dirname "$icm_file")"
+        $DRY_RUN_CMD sh -c 'printf "{}\n" > "$1"' sh "$icm_file"
+      fi
+      if [ -f "$icm_file" ]; then
+        icm_tmp="$(mktemp)"
+        ${lib.getExe pkgs.jq} \
+          --argjson enable ${lib.boolToString enable} \
+          --argjson server ${lib.escapeShellArg (builtins.toJSON server)} \
+          -f ${mergeClaudeMcpFilter} "$icm_file" > "$icm_tmp"
+        if ! ${lib.getExe pkgs.jq} -e -n --slurpfile a "$icm_file" --slurpfile b "$icm_tmp" '$a == $b' > /dev/null; then
+          $DRY_RUN_CMD sh -c 'cat "$1" > "$2"' sh "$icm_tmp" "$icm_file"
+        fi
+        rm -f "$icm_tmp"
+      fi
+    fi
+  '';
+
+  # Shell convenience wrapper that routes CLI calls through the warm HTTP daemon.
   icmMcp = pkgs.writeShellApplication {
     name = "icm-mcp";
     runtimeInputs = [cfg.package pkgs.curl pkgs.jq];
     text = builtins.readFile ./icm-mcp.sh;
   };
-  # Starts with `icm`, so Pi's icm extension skips its output when sampling tool results.
   icmCmd =
-    if piMcp
+    if cfg.daemon.enable
     then "icm-mcp"
     else "icm";
 
-  # Adapted from icm's built-in AGENTS.md block (crates/icm-cli/src/main.rs, `icm init --mode cli`).
-  piContext = ''
+  icmContext = ''
     ## Persistent memory (ICM)
 
-    [ICM](https://github.com/rtk-ai/icm) provides persistent memory shared across sessions and agents.
-    Use it actively.${lib.optionalString piMcp " Where `icm-mcp` appears below, do not swap in `icm`: it takes the same arguments and reuses the ICM daemon's loaded model instead of loading it per call."}
+    [ICM](https://github.com/rtk-ai/icm) is the shared persistent memory backbone across Claude Code, Codex, Pi, and Antigravity. Use it actively.
+
+    Prefer the **`icm` MCP tools** (connected to the shared warm daemon) over shell commands. If MCP tools are unavailable in the current session, fall back to `${icmCmd}` (or `icm --no-embeddings` for `list` / `wake-up`).
 
     ### Recall (before starting work)
-    ```bash
-    ${icmCmd} recall "query"                        # search memories
-    ${icmCmd} recall "query" -t "topic-name"        # filter by topic
-    icm recall-context "query" --limit 5      # formatted for prompt injection
-    ```
+    - Episodic memories: `icm_memory_recall` (filter by `topic` when narrowing; search only what is relevant).
+    - Permanent project knowledge: `icm_memoir_list` / `icm_memoir_show` / `icm_memoir_search`.
+    - Past mistakes: `icm_feedback_search`.
 
     ### Store triggers
-    Call `${icmCmd} store` when any of the following happens:
-    1. **Error resolved**: `${icmCmd} store -t errors-resolved -c "description" -i high -k "keyword1,keyword2"`
-    2. **Architecture/design decision**: `${icmCmd} store -t decisions-{project} -c "description" -i high`
-    3. **User preference discovered**: `${icmCmd} store -t preferences -c "description" -i critical`
-    4. **Significant task completed**: `${icmCmd} store -t context-{project} -c "summary of work done" -i high`
-    5. **Conversation exceeds ~20 tool calls without a store**: store a progress summary
+    Use `icm_memory_store` (one crisp, standalone fact per call) when:
+    1. **Error resolved**: topic `errors-resolved`, importance `high`, 3-5 keywords.
+    2. **Architecture/design decision**: topic `decisions-{project}`, importance `high`.
+    3. **User preference or correction**: topic `preferences`, importance `critical` (and `icm_feedback_record` when correcting a mistaken assumption).
+    4. **Significant task completed**: topic `context-{project}`, importance `high`.
+    5. **Long session (~20+ tool calls without a store)**: store a concise progress summary.
 
-    Do NOT store: trivial details, info already in this file, ephemeral state (build logs, git status), secrets.
+    ### Permanent knowledge (Memoirs)
+    Use `icm_memoir_create` / `icm_memoir_add_concept` / `icm_memoir_refine` (instead of `icm_memory_store`) for foundational project architecture, stable module boundaries, and core conventions that should never decay.
 
-    ### Other commands
-    ```bash
-    ${icmCmd} forget <id>                          # remove a memory by ID
-    icm list --all                           # list all memories
-    icm list --topic <name>                  # list memories in a topic
-    ${icmCmd} update <id> -c "updated content"     # edit memory in-place
-    ${icmCmd} topics                               # list all topics
-    ```
+    ### Hygiene
+    - Do NOT store raw command output, grep dumps, ephemeral state (build logs, git status), trivia already in repo docs, or secrets.
+    - Prefer `icm_memory_update` / `icm_memory_forget` / `icm_memory_consolidate` to keep topics lean rather than appending duplicates.
   '';
 
-  # Adapted from icm's built-in /icm-recall and /icm-remember prompts to Pi SKILL.md frontmatter.
-  piSkills = {
+  icmSkills = {
     icm-recall = pkgs.writeTextDir "SKILL.md" ''
       ---
       name: icm-recall
@@ -159,7 +201,9 @@
 
       # icm-recall
 
-      Search ICM memory for the user's query. Run:
+      Search ICM memory for the user's query using the `icm_memory_recall` MCP tool (and `icm_memoir_search` for permanent architecture concepts).
+
+      If MCP tools are unavailable, fall back to:
 
       ```bash
       ${icmCmd} recall "<query>" --limit 10
@@ -168,7 +212,7 @@
       With no query, load the wake-up pack instead:
 
       ```bash
-      icm wake-up --max-tokens 800
+      icm --no-embeddings wake-up --max-tokens 800
       ```
     '';
     icm-remember = pkgs.writeTextDir "SKILL.md" ''
@@ -179,14 +223,18 @@
 
       # icm-remember
 
-      Store the user's text in ICM memory${lib.optionalString piMcp " under the current project's name"}. Run:
+      Store the user's fact via `icm_memory_store` using the standard topic conventions:
+      - User preference: `preferences` (importance `critical`)
+      - Architecture/design decision: `decisions-<project>` (importance `high`)
+      - Resolved error: `errors-resolved` (importance `high`)
+      - Project context: `context-<project>` (importance `high`)
+
+      For permanent, non-decaying project architecture concepts, use `icm_memoir_add_concept` or `icm_memoir_refine` instead.
+
+      If MCP tools are unavailable, fall back to:
 
       ```bash
-      ${
-        if piMcp
-        then "icm-mcp store -t \"<project>\" -c \"<text>\""
-        else "icm remember \"<text>\""
-      }
+      ${icmCmd} store -t "context-<project>" -c "<text>" -i high
       ```
     '';
   };
@@ -208,11 +256,11 @@ in {
     };
 
     daemon = {
-      enable = lib.mkEnableOption "the Linux ICM HTTP user service";
+      enable = lib.mkEnableOption "the shared ICM HTTP/MCP user service (systemd on Linux, launchd on macOS)";
       address = lib.mkOption {
         type = lib.types.strMatching "(127[.]0[.]0[.]1|[[]::1[]]):[0-9]+";
         default = "127.0.0.1:9876";
-        description = "Loopback listen address for the ICM HTTP daemon.";
+        description = "Loopback listen address for the ICM HTTP/MCP daemon.";
       };
     };
 
@@ -223,10 +271,10 @@ in {
     };
   };
 
-  options.programs.claude-code.icm.enable = lib.mkEnableOption "icm hooks for Claude Code";
-  options.programs.codex.icm.enable = lib.mkEnableOption "icm hooks for Codex";
-  options.programs.pi.icm.enable = lib.mkEnableOption "icm context and skills for Pi";
-  options.programs.antigravity-cli.icm.enable = lib.mkEnableOption "icm context and skills for Antigravity CLI";
+  options.programs.claude-code.icm.enable = lib.mkEnableOption "icm MCP, rules, skills, and read hooks for Claude Code";
+  options.programs.codex.icm.enable = lib.mkEnableOption "icm MCP, rules, skills, and read hooks for Codex";
+  options.programs.pi.icm.enable = lib.mkEnableOption "icm MCP, context, and skills for Pi";
+  options.programs.antigravity-cli.icm.enable = lib.mkEnableOption "icm MCP, context, and skills for Antigravity CLI";
   options.programs.opencode.icm.enable = lib.mkEnableOption "icm plugin for OpenCode";
 
   config = lib.mkMerge [
@@ -234,6 +282,9 @@ in {
       # Runs even when disabled so turning a toggle off removes icm's entries.
       home.activation.icmClaudeHooks = lib.hm.dag.entryAfter ["linkGeneration"] (
         mergeHooksScript "${config.home.homeDirectory}/.claude/settings.json" claudeEnabled claudeHooks
+      );
+      home.activation.icmClaudeMcp = lib.hm.dag.entryAfter ["linkGeneration"] (
+        mergeClaudeMcpScript "${config.home.homeDirectory}/.claude.json" claudeEnabled claudeMcpServer
       );
       home.activation.icmCodexHooks = lib.hm.dag.entryAfter ["linkGeneration"] (
         mergeHooksScript "${config.home.homeDirectory}/.codex/hooks.json" codexEnabled codexHooks
@@ -254,16 +305,56 @@ in {
 
       home.file."icm/config.toml" = {
         target =
-          if pkgs.stdenv.hostPlatform.isDarwin
+          if isDarwin
           then "Library/Application Support/dev.icm.icm/config.toml"
           else "${config.xdg.configHome}/icm/config.toml";
         source = tomlFormat.generate "icm-config.toml" cfg.settings;
       };
+
+      # icm decays weights on recall but never prunes on its own. Unused medium
+      # memories fall below 0.3 after ~23 days; high and critical are never pruned.
+      systemd.user.services.icm-prune = lib.mkIf isLinux {
+        Unit.Description = "Prune decayed icm memories";
+        Service = {
+          Type = "oneshot";
+          ExecStart = "${lib.getExe cfg.package} --db ${lib.escapeShellArg daemonDatabase} --no-embeddings prune --threshold 0.3";
+        };
+      };
+      systemd.user.timers.icm-prune = lib.mkIf isLinux {
+        Timer = {
+          OnCalendar = "daily";
+          Persistent = true;
+          RandomizedDelaySec = "1h";
+        };
+        Install.WantedBy = ["timers.target"];
+      };
+      launchd.agents.icm-prune = lib.mkIf isDarwin {
+        enable = true;
+        config = {
+          Label = "org.nix-community.home.icm-prune";
+          ProgramArguments = [
+            (lib.getExe cfg.package)
+            "--db"
+            daemonDatabase
+            "--no-embeddings"
+            "prune"
+            "--threshold"
+            "0.3"
+          ];
+          StartCalendarInterval = [
+            {
+              Hour = 3;
+              Minute = 15;
+            }
+          ];
+        };
+      };
     })
     (lib.mkIf anyIntegrationEnabled {
-      # summarizer `auto`: hook-driven extraction (Claude Code) runs through the
-      # invoking agent's CLI; Pi's icm extension extracts with Pi's model only
-      # under `auto`. No raw tool-output dumps. [store].path is left unset so
+      # Keep automatic preventive backups bounded so SQLite snapshots don't pile up on disk.
+      programs.icm.settings.store.backup.keep_backups = lib.mkDefault 2;
+      # summarizer `auto`: hook-driven extraction (PreCompact/SessionEnd) uses the
+      # invoking agent's CLI; no raw tool-output dumps. [store].path stays unset so
       # per-repo .icm/ databases keep working.
       programs.icm.settings.extraction = {
         store_raw = false;
@@ -275,42 +366,91 @@ in {
       programs.icm.settings.embeddings.model = lib.mkDefault "intfloat/multilingual-e5-base";
     })
     (lib.mkIf cfg.daemon.enable {
-      assertions = [
-        {
-          assertion = pkgs.stdenv.hostPlatform.isLinux;
-          message = "programs.icm.daemon requires Linux.";
-        }
-      ];
-    })
-    (lib.mkIf (cfg.daemon.enable && pkgs.stdenv.hostPlatform.isLinux) {
       xdg.configFile."icm/daemon.json".text = builtins.toJSON {
-        url = "http://${cfg.daemon.address}/mcp";
+        url = daemonUrl;
         database = daemonDatabase;
       };
-      systemd.user.services.icm = {
+      systemd.user.services.icm = lib.mkIf isLinux {
         Unit = {
-          Description = "ICM HTTP daemon";
+          Description = "ICM HTTP/MCP daemon";
           After = ["network.target"];
         };
         Service = {
-          ExecStart = "${lib.getExe cfg.package} --db ${lib.escapeShellArg daemonDatabase} serve --http ${lib.escapeShellArg cfg.daemon.address}";
+          ExecStart = "${lib.getExe cfg.package} --db ${lib.escapeShellArg daemonDatabase} serve --compact --http ${lib.escapeShellArg cfg.daemon.address}";
           WorkingDirectory = config.home.homeDirectory;
           Restart = "on-failure";
           RestartSec = "5s";
         };
         Install.WantedBy = ["default.target"];
       };
+      launchd.agents.icm = lib.mkIf isDarwin {
+        enable = true;
+        config = {
+          Label = "org.nix-community.home.icm";
+          ProgramArguments = [
+            (lib.getExe cfg.package)
+            "--db"
+            daemonDatabase
+            "serve"
+            "--compact"
+            "--http"
+            cfg.daemon.address
+          ];
+          WorkingDirectory = config.home.homeDirectory;
+          RunAtLoad = true;
+          KeepAlive = true;
+        };
+      };
+      home.packages = [icmMcp];
+    })
+    (lib.mkIf claudeEnabled {
+      programs.claude-code.rules.icm = icmContext;
+      programs.claude-code.skills = icmSkills;
+    })
+    (lib.mkIf codexEnabled {
+      programs.codex =
+        {
+          context = lib.mkAfter icmContext;
+          skills = icmSkills;
+        }
+        // lib.optionalAttrs (options.programs.codex ? seedSettings) {
+          seedSettings.mcp_servers.icm =
+            if cfg.daemon.enable
+            then {
+              enabled = true;
+              url = daemonUrl;
+            }
+            else {
+              enabled = true;
+              command = icmBin;
+              args = ["serve" "--compact"];
+            };
+        };
     })
     (lib.mkIf piEnabled {
-      programs.pi.context = lib.mkAfter piContext;
-      programs.pi.skills = piSkills;
+      programs.pi.context = lib.mkAfter icmContext;
+      programs.pi.skills = icmSkills;
+      programs.pi.mcpServers.icm =
+        if cfg.daemon.enable
+        then {
+          command = icmBin;
+          args = ["serve" "--compact" "--http-proxy" daemonBaseUrl];
+        }
+        else {
+          command = icmBin;
+          args = ["serve" "--compact"];
+        };
     })
     (lib.mkIf agyEnabled {
-      programs.antigravity-cli.context.GEMINI = lib.mkAfter piContext;
-      programs.antigravity-cli.skills = piSkills;
-    })
-    (lib.mkIf ((piEnabled || agyEnabled) && piMcp) {
-      home.packages = [icmMcp];
+      programs.antigravity-cli.context.GEMINI = lib.mkAfter icmContext;
+      programs.antigravity-cli.skills = icmSkills;
+      programs.antigravity-cli.mcpServers.icm =
+        if cfg.daemon.enable
+        then {url = daemonUrl;}
+        else {
+          command = icmBin;
+          args = ["serve" "--compact"];
+        };
     })
     (lib.mkIf opencodeEnabled {
       xdg.configFile."opencode/plugins/icm.ts".source = icmSrc + "/plugins/opencode-icm.ts";
