@@ -114,6 +114,8 @@ in {
       Description = "CLIProxyAPI";
       After = ["sops-nix.service"];
       Requires = ["sops-nix.service"];
+      # The keeper Requires this unit, so a proxy restart stops it; bring it back.
+      Upholds = ["cpa-usage-keeper.service"];
     };
     Service = {
       ExecStartPre = "${initialize}";
