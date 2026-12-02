@@ -121,7 +121,16 @@ in {
         enable = true;
         mode = "full";
       };
-      package = llmAgentsPackages.codex;
+      # Skip per-hook trust prompts: Codex re-asks whenever a hook's position or hash drifts
+      # (plugin updates, hooks.json merges). Also trusts project .codex/hooks.json unvetted.
+      package = pkgs.symlinkJoin {
+        inherit (llmAgentsPackages.codex) name meta;
+        paths = [llmAgentsPackages.codex];
+        nativeBuildInputs = [pkgs.makeWrapper];
+        postBuild = ''
+          wrapProgram $out/bin/codex --add-flags --dangerously-bypass-hook-trust
+        '';
+      };
       icm.enable = true;
       rtk.enable = true;
       context = codexContext;
