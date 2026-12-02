@@ -56,7 +56,7 @@
     && lib.attrByPath ["myHomeManager" "services" "cliproxyapi" "enable"] false config;
   proxyFilter =
     if cliproxyapiEnabled
-    then ''.env.ANTHROPIC_BASE_URL = "http://127.0.0.1:8317" | .apiKeyHelper = "cat ${config.xdg.stateHome}/cliproxyapi/api-key"''
+    then ''.env.ANTHROPIC_BASE_URL = "http://127.0.0.1:8317" | .apiKeyHelper = "cat ${config.xdg.stateHome}/cliproxyapi/api-keys/claude"''
     else "del(.env.ANTHROPIC_BASE_URL, .apiKeyHelper)";
   settingsFilter = ''.permissions.defaultMode = "bypassPermissions" | .attribution = false | ${proxyFilter}'';
 

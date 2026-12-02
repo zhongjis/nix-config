@@ -5,10 +5,16 @@
   pkgs,
   commonInstructions,
   aiProfileHelpers,
+  currentSystemName,
   ...
 }: let
   inherit (pkgs.stdenv.hostPlatform) system;
   aiCfg = config.myHomeManager.ai-tools;
+  cliproxyapiEnabled =
+    currentSystemName
+    == "framework-16"
+    && aiProfileHelpers.isPersonal
+    && lib.attrByPath ["myHomeManager" "services" "cliproxyapi" "enable"] false config;
   llmAgentsPackages = inputs.llm-agents.packages.${system};
   codexContext = builtins.concatStringsSep "\n\n" (map builtins.readFile commonInstructions);
   selectedSkills = inputs.agent-skills.lib.skillsFor {
@@ -91,6 +97,20 @@
     }
     // lib.optionalAttrs (codexMcpServers != {}) {
       mcp_servers = codexMcpServers;
+    }
+    # Route Codex through the local CLIProxyAPI; the proxy owns upstream credentials.
+    # The seed adds only missing keys, so an existing model_provider wins.
+    // lib.optionalAttrs cliproxyapiEnabled {
+      model_provider = "cliproxyapi";
+      model_providers.cliproxyapi = {
+        name = "CLIProxyAPI";
+        base_url = "http://127.0.0.1:8317/v1";
+        wire_api = "responses";
+        auth = {
+          command = "cat";
+          args = ["${config.xdg.stateHome}/cliproxyapi/api-keys/codex"];
+        };
+      };
     };
 in {
   config = lib.mkIf (aiCfg.enable && aiCfg.codex.enable) {

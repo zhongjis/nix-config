@@ -199,7 +199,7 @@ in {
             api = "openai-codex-responses";
             # ponytail: public placeholder satisfies today's account parser; signature validation needs a client/account option, never silently substitute a real token.
             apiKey = "eyJhbGciOiJub25lIn0.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoibG9jYWwtY2xpcHJveHlhcGkifX0.placeholder";
-            headers."X-Api-Key" = "!cat ${config.xdg.stateHome}/cliproxyapi/api-key";
+            headers."X-Api-Key" = "!cat ${config.xdg.stateHome}/cliproxyapi/api-keys/pi";
             models = cliproxyapiModels;
           };
         };
