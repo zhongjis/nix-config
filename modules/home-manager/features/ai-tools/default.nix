@@ -65,6 +65,7 @@ in {
         llmAgentsPackages.agent-browser
         llmAgentsPackages.open-code-review
         inputs.self.packages.${system}.before-and-after
+        inputs.agent-skills.packages.${system}.orch
 
         # for before-and-after skill
         pkgs.imagemagick
