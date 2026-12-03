@@ -141,6 +141,12 @@ in {
           then "cmd-shift-p"
           else "ctrl-shift-p"
         } = "app.palette";
+        # New-tab menu: a terminal, or press 1-9 to start an installed agent.
+        ${
+          if pkgs.stdenv.hostPlatform.isDarwin
+          then "cmd-shift-t"
+          else "ctrl-shift-t"
+        } = "mod.open:new-menu";
       };
       # Herdr seeds its default keymap only into a new keys.json; one created by
       # activation first has none, so keep the terminal clipboard keys here.
