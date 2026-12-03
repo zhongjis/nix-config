@@ -1330,11 +1330,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795201590,
-        "narHash": "sha256-yhXEG5E2yPG2pLzzIInrrkMwynfz71dPRCchSMeCDHs=",
+        "lastModified": 1796065974,
+        "narHash": "sha256-0YZBULWU0ZIrFKSBO+HQgeNN6kg5Y1TM0xKsgCvaFMI=",
         "ref": "refs/heads/main",
-        "rev": "6c0135c566bbef98fb9a23c07e1f3cbd802125ba",
-        "revCount": 72,
+        "rev": "86f2a1a5ff1a4c3277f18dbaaa3a2501ac8b8b78",
+        "revCount": 73,
         "type": "git",
         "url": "ssh://git@github.com/zhongjis/nix-config-private.git"
       },
