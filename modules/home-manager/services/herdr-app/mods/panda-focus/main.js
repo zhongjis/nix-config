@@ -573,6 +573,9 @@ export default class Focus extends View {
   // pid means the core recovered it after a loss (a reboot). Recovered: the line is typed into its shell, or a
   // settled one becomes a closed row and its pane closes. Labels go first, so no second window sends it again.
   async restore(k) {
+    // The core is bringing the program back itself (OSC 7577): leave it, labels and all. If that fails, the core
+    // falls back to a plain shell, which the next pass resumes.
+    if (k.foreground?.argv?.some((a) => a.includes("__resume"))) return;
     const line = k.labels.resume, was = k.labels["resume.pid"];
     if ((await hc(["label", k.address, "resume=", "resume.pid="]).catch(() => null))?.code !== 0) return;
     // No pid yet (quit before a pass labelled it) or the same pid: quit by hand, not lost.

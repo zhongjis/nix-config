@@ -140,6 +140,17 @@ test("pins are the core's, in this window's order; old shared pins move onto the
     "only A moves: C is pinned already, `gone` isn't live, and the move runs once");
 });
 
+test("a shell the core is resuming its program in (OSC 7577) gets nothing typed and keeps its labels", async () => {
+  const f = fixture(), line = "pi --session 01a23de7-488c-773e-a446-ce6d424f4c1f";
+  const k = { address: "A", pid: 2, labels: { resume: line, "resume.pid": "1" },
+    foreground: { name: "zsh", argv: ["/bin/zsh", "-lic", '"$1" __resume "$2"; exec "$0" -li', "/bin/zsh", "/bin/hc", "/s/resume-1.json"] } };
+  await f.mod.restore(k);
+  assert.deepEqual(f.hc, []);
+  // Its fallback, a plain login shell, is resumed as before.
+  await f.mod.restore({ ...k, foreground: { name: "zsh", argv: ["/bin/zsh", "-li"] } });
+  assert.deepEqual(Array.from(f.hc.find((x) => x[0] === "send")), ["send", "A", line]);
+});
+
 test("a resume line that doesn't bring its agent back is kept as a closed row", async () => {
   const f = fixture(), line = "claude --resume 049f0907-574a-46f6-9784-68a7ceea3505";
   const k = { address: "A", pid: 2, cwd: "/w", labels: { resume: line, "resume.pid": "1", where: "x / ci", "herdr.space": "s1" } };
