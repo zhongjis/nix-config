@@ -21,6 +21,8 @@
   # panda-focus's session hooks, passed per launch instead of installed into Claude Code, Pi, Codex and Copilot.
   # agy has no per-launch plugin flag: its hook is a plugin linked into agy's plugins folder below.
   integrations = "${config.xdg.configHome}/herdr-app/mods/panda-focus/integrations";
+  # Shim only the agents this profile installs.
+  aiToolOn = name: (config.myHomeManager.ai-tools.enable or false) && (config.myHomeManager.ai-tools.${name}.enable or false);
   # Runs the next `name` on PATH after itself; inside Herdr (HC_TERMINAL_ID) it adds `flags`.
   # PATH stays as it is, so the agent's children (start-worker.sh's `hc run`) keep the shims.
   agentShim = name: flags:
@@ -36,13 +38,12 @@
     '';
   agentShims = pkgs.symlinkJoin {
     name = "herdr-agent-shims";
-    paths = [
-      (agentShim "claude" "--plugin-dir ${lib.escapeShellArg "${integrations}/claude-plugin"}")
-      (agentShim "pi" "-e ${lib.escapeShellArg "${integrations}/pi.ts"}")
+    paths =
+      lib.optional (aiToolOn "claude-code") (agentShim "claude" "--plugin-dir ${lib.escapeShellArg "${integrations}/claude-plugin"}")
+      ++ lib.optional (aiToolOn "pi") (agentShim "pi" "-e ${lib.escapeShellArg "${integrations}/pi.ts"}")
       # Codex runs an inline hook only once trusted (/hooks); the trust is kept in ~/.codex/config.toml.
-      (agentShim "codex" "-c ${lib.escapeShellArg ''hooks.SessionStart=[{hooks=[{type="command",command="sh ${integrations}/codex.sh",timeout=10}]}]''}")
-      (agentShim "copilot" "--plugin-dir ${lib.escapeShellArg "${integrations}/copilot-plugin"}")
-    ];
+      ++ lib.optional (aiToolOn "codex") (agentShim "codex" "-c ${lib.escapeShellArg ''hooks.SessionStart=[{hooks=[{type="command",command="sh ${integrations}/codex.sh",timeout=10}]}]''}")
+      ++ lib.optional (aiToolOn "copilot") (agentShim "copilot" "--plugin-dir ${lib.escapeShellArg "${integrations}/copilot-plugin"}");
   };
 in {
   imports = [
