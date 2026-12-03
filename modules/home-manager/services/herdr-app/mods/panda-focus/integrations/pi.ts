@@ -2,8 +2,8 @@
 // Labels this Pi's herdr-core terminal with the line that resumes its session (`resume=pi --session <id>`),
 // so panda-focus can bring it back after a reboot. Runs again on /new and /resume. Does nothing outside herdr-core.
 // It also labels the current model (`model=<provider>/<id>`), refreshed on every model switch.
-// After a compaction, a terminal labelled `orch-context=<script>` (an orchestrator or worker) also
-// gets that script's output back in context on its next turn, since compaction summarizes the session's state away.
+// After a compaction, `orch-context=orch:<role>` runs orch session context; a script path runs that script.
+// Its output comes back in context on the next turn, since compaction summarizes the session's state away.
 // A script that is missing or not executable is named instead.
 // @ts-nocheck
 
@@ -58,6 +58,26 @@ export default function (pi) {
       return;
     }
     if (!script) return;
+    if (script === "orch:orchestrator" || script === "orch:worker") {
+      // Resolve orch with Node filesystem checks; herdr-app mods (revive.js) lack them and probe through exec.
+      const candidates = [
+        ...env.PATH.split(":").map((dir) => `${dir || "."}/orch`),
+        `${env.HOME}/.nix-profile/bin/orch`, `/etc/profiles/per-user/${env.USER}/bin/orch`,
+      ];
+      const orch = candidates.find((candidate) => {
+        try {
+          if (!statSync(candidate).isFile()) return false;
+          accessSync(candidate, constants.X_OK);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      if (!orch) return;
+      const content = (await run(orch, ["session", "context", script.slice(5)], env)).trim();
+      if (content) return { message: { customType: "herdr-orchestrator-state", content, display: false } };
+      return;
+    }
     let runnable = true;
     try {
       // A directory passes X_OK too: only a runnable file counts.
@@ -68,7 +88,7 @@ export default function (pi) {
     }
     const content = runnable
       ? (await run(script, [], env)).trim()
-      : `Orchestrator context script missing: ${script}. Run status.sh --live before acting.`;
+      : `Orchestrator context script missing: ${script}. Run orch session status --live before acting.`;
     if (content) return { message: { customType: "herdr-orchestrator-state", content, display: false } };
   });
 }

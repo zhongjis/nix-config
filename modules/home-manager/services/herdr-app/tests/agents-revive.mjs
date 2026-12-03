@@ -3,6 +3,10 @@
 // terminal and its resume label. A fake `hc` records every call. Made-up data only.
 // Run: node modules/home-manager/services/herdr-app/tests/agents-revive.mjs
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { agentLine, envOf, plan, resumeOf, revive, RUNTIME } from "../mods/shared/revive.js";
 
 // A worker as start-worker.sh launches it, after the sidebar hibernated it.
@@ -142,6 +146,35 @@ function fakeHc(term, { run = { code: 0, stdout: JSON.stringify({ address: "t9" 
   checks.length = 0;
   assert.equal((await revive("t7", { hc: f.hc, exec: exec("never"), parentLive: () => true })).ok, true);
   assert.equal(checks.length, 0);
+}
+
+// Exercise executable resolution and the direct argv CLI contract without a live Herdr daemon.
+for (const mode of ["path", "profile", "missing", "refuse", "bad-json"]) {
+  const root = mkdtempSync(join(tmpdir(), "orch-revive-"));
+  const bin = mode === "profile" ? join(root, ".nix-profile/bin") : root;
+  mkdirSync(bin, { recursive: true });
+  if (mode !== "missing") {
+    writeFileSync(join(bin, "orch"), `#!/bin/sh
+[ "$*" = 'agent t7 revive' ] || exit 9
+${mode === "refuse" ? 'printf "review closed\\nmore details\\n" >&2; exit 3' : mode === "bad-json" ? 'echo broken' : 'echo \'{"address":"t-new"}\''}
+`);
+    chmodSync(join(bin, "orch"), 0o755);
+  }
+  const exec = (cmd, args) => {
+    if (cmd === join(bin, "orch")) assert.deepEqual(args, ["agent", "t7", "revive"]);
+    else assert.ok(cmd === "/usr/bin/env" || cmd === "test", `unexpected program: ${cmd}`);
+    // The fixture PATH contains only orch; supply the host's test executable for filesystem probes.
+    return new Promise((resolve) => execFile(cmd === "test" ? "/bin/test" : cmd, args, {
+      env: { HOME: root, USER: "herdr-test-nobody", PATH: root },
+    }, (error, stdout, stderr) => resolve({ code: error ? 1 : 0, stdout, stderr })));
+  };
+  const f = fakeHc(finished({ labels: { "orch-context": "orch:worker" } }));
+  const result = await revive("t7", { hc: f.hc, exec });
+  if (mode === "missing") assert.deepEqual(result, { ok: false, error: "orch not installed" });
+  else if (mode === "refuse") assert.deepEqual(result, { ok: false, error: "review closed" });
+  else if (mode === "bad-json") assert.deepEqual(result, { ok: false, error: "orch revive gave no address." });
+  else assert.deepEqual(result, { ok: true, address: "t-new" });
+  assert.deepEqual(f.calls, [["get", "t7", "--json"]], "orch owns replacement; no hc run or rm");
 }
 
 console.log("agents-revive: ok");

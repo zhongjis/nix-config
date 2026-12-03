@@ -12,6 +12,9 @@
 // with the terminal's env. A reviewer whose review bead closed, a worker no longer assigned, or a reviewer whose checkout
 // a worker is editing is refused there, and nothing starts. One whose bead, kind or session can't be read is refused.
 //
+// Workers labelled orch-context=orch:worker delegate replacement and launch checks to `orch agent <address> revive`.
+// `orch` is resolved on PATH, then in the user's Nix profiles. Only legacy script labels use the path above.
+//
 // API
 //   RUNTIME                      Labels a revive never copies (resume, resume.pid, hibernated, hibernate, settled,
 //                                snoozed, orch.in, where, herdr.*).
@@ -100,6 +103,33 @@ export async function revive(address, { hc, exec, parentLive }) {
   if (got.code !== 0) return { ok: false, error: why(got, "hc get") };
   let k;
   try { k = JSON.parse(got.stdout); } catch { return { ok: false, error: "hc get gave no terminal." }; }
+  if (k?.labels?.["orch-context"] === "orch:worker") {
+    // Mods have no Node filesystem or process.env APIs; inspect the real environment through exec.
+    const environment = await exec("/usr/bin/env", []);
+    if (environment.code !== 0) return { ok: false, error: why(environment, "env") };
+    const env = Object.fromEntries(environment.stdout.split("\n").filter((line) => line.includes("=")).map((line) => {
+      const at = line.indexOf("=");
+      return [line.slice(0, at), line.slice(at + 1)];
+    }));
+    const candidates = [
+      ...(env.PATH ?? "").split(":").map((dir) => `${dir || "."}/orch`),
+      `${env.HOME}/.nix-profile/bin/orch`, `/etc/profiles/per-user/${env.USER}/bin/orch`,
+    ];
+    let orch;
+    for (const candidate of candidates) {
+      if ((await exec("test", ["-f", candidate])).code !== 0) continue;
+      if ((await exec("test", ["-x", candidate])).code !== 0) continue;
+      orch = candidate;
+      break;
+    }
+    if (!orch) return { ok: false, error: "orch not installed" };
+    const res = await exec(orch, ["agent", address, "revive"]).catch((e) => ({ code: 1, stdout: "", stderr: String(e) }));
+    if (res.code !== 0) return { ok: false, error: why(res, "orch revive").split("\n")[0] };
+    let started;
+    try { started = JSON.parse(res.stdout)?.address; } catch { return { ok: false, error: "orch revive gave no address." }; }
+    if (typeof started !== "string" || !started) return { ok: false, error: "orch revive gave no address." };
+    return { ok: true, address: started };
+  }
   const p = plan(k, { parentLive });
   if (p.error) return { ok: false, error: p.error };
   if (p.check) {

@@ -54,7 +54,46 @@ test("claude: startup prints nothing, a compaction without the label too", () =>
   assert.match(f.calls(), /resume=claude --resume abc-123/);
 });
 
-const MISSING = (path) => `Orchestrator context script missing: ${path}. Run status.sh --live before acting.`;
+for (const role of ["orchestrator", "worker"]) for (const mode of ["path", "profile", "missing"]) {
+  test(`claude and pi: orch:${role} context (${mode})`, async () => {
+    const f = fixture(false);
+    f.env.USER = "herdr-test-nobody";
+    writeFileSync(join(f.root, "labels.json"), JSON.stringify({ labels: { "orch-context": `orch:${role}` } }));
+    // Keep hc and jq available while excluding any installed orch.
+    const jq = execFileSync("/bin/sh", ["-c", "command -v jq"]).toString().trim();
+    writeFileSync(join(f.root, "jq"), `#!/bin/sh\nexec "${jq}" "$@"\n`);
+    chmodSync(join(f.root, "jq"), 0o755);
+    f.env.PATH = `${f.root}:/usr/bin:/bin`;
+    if (mode !== "missing") {
+      const bin = mode === "profile" ? join(f.root, ".nix-profile/bin") : f.root;
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, "orch"), `#!/bin/sh\necho "$*" >> "${f.root}/orch-calls"\necho 'restored CLI context'\n`);
+      chmodSync(join(bin, "orch"), 0o755);
+    }
+    const output = claude(f, "compact");
+    if (mode === "missing") assert.equal(output, "");
+    else assert.equal(JSON.parse(output).hookSpecificOutput.additionalContext, "restored CLI context");
+    const saved = { ...process.env };
+    Object.assign(process.env, f.env);
+    const handlers = {};
+    try {
+      const { default: init } = await import(`${pathToFileURL(join(dir, "pi.ts")).href}?${role}-${mode}`);
+      init({ on: (event, fn) => { handlers[event] = fn; } });
+      handlers.session_compact();
+      const result = await handlers.before_agent_start();
+      if (mode === "missing") assert.equal(result, undefined);
+      else {
+        assert.equal(result.message.content, "restored CLI context");
+        assert.deepEqual(readFileSync(join(f.root, "orch-calls"), "utf8").trim().split("\n"),
+          [`session context ${role}`, `session context ${role}`]);
+      }
+    } finally {
+      process.env = saved;
+    }
+  });
+}
+
+const MISSING = (path) => `Orchestrator context script missing: ${path}. Run orch session status --live before acting.`;
 
 test("claude: compaction with a missing or non-executable script says so", () => {
   const f = fixture(false);
