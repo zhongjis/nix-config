@@ -140,6 +140,6 @@ Servers are defined in `common/mcp/default.nix`. Pi consumes them via `programs.
 2. Add `SKILL.md` with YAML frontmatter (`name`, `description`)
 3. If from external source, add `upstream` field (singular canonical URL). If adapting from a prior source alongside a new canonical upstream, add `adaptedFrom` as a YAML list of informational-only lineage URLs.
 4. Genericize vendor-specific content for local/shared skills; preserve intentional upstream/generated packaging when that structure is the source artifact
-5. Run the agent-skills selector, Skills CLI, and flake checks; push the catalog commit
-6. Update the `agent-skills` input here, run `nix flake check`, then apply with `nh home switch .`
+5. Run the agent-skills selector, Skills CLI, and flake checks
+6. Run `nix flake check` here, then land with the `land-env-change` skill
 For contributor-oriented build, validation, or generation steps inside a skill directory, document them in that skill's `README.md`, not here.
