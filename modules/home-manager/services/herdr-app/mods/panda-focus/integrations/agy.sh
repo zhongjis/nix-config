@@ -20,3 +20,6 @@ hc label "$HC_TERMINAL_ID" "resume=agy --conversation=$id" >/dev/null || {
   echo "Herdr can't resume this conversation: hc label failed" >&2
   exit 1
 }
+# The core brings it back itself (osc7577.sh); only an agy checked to be the foreground one reports.
+. "$(dirname "$0")/osc7577.sh"
+[ "${fg:-}" != "$PPID" ] || resume_report "$PPID" agy "--conversation=$id"

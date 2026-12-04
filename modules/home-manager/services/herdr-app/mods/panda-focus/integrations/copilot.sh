@@ -15,3 +15,9 @@ hc label "$HC_TERMINAL_ID" "resume=copilot --resume=$id" >/dev/null || {
   echo "Herdr can't resume this session: hc label failed" >&2
   exit 1
 }
+# The core brings it back itself (osc7577.sh) when it is the terminal's own program, not one another agent runs.
+[ -n "${OSC7577_TOKEN:-}" ] && command -v jq >/dev/null || exit 0
+. "$(dirname "$0")/osc7577.sh"
+owner=$(agent_pid)
+[ "$owner" != "$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null | jq -r '.foreground.pid // empty' 2>/dev/null)" ] ||
+  resume_report "$owner" copilot "--resume=$id"
