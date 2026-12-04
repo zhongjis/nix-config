@@ -232,3 +232,10 @@ test("pi: session start and every model switch label the model", async () => {
     process.env = saved;
   }
 });
+
+test("osc7577: reports are signed as herdr-core checks them (its published test vector)", () => {
+  const out = execFileSync("sh", ["-c", `. "${join(dir, "osc7577.sh")}"; osc7577_report 74877 1795543200 "argv=$(osc7577_argv nvim -S /home/user/.local/state/nvim/sessions/8f2c1d.vim)"`],
+    { env: { ...process.env, OSC7577_TOKEN: "dummy-token-replace-me" } }).toString();
+  assert.equal(out, "\x1b]7577;pid=74877:time=1795543200:argv=bnZpbQ==,LVM=,L2hvbWUvdXNlci8ubG9jYWwvc3RhdGUvbnZpbS9zZXNzaW9ucy84ZjJjMWQudmlt"
+    + ":mac=9dbb99bfb856749a87563839d7ce9062818d78cf25909db93f309e0cd3b1909b\x1b\\");
+});

@@ -20,6 +20,15 @@ hc label "$HC_TERMINAL_ID" "resume=claude --resume $id" >/dev/null || {
 
 # Best effort from here: a missing jq or label only loses the reminder; a label naming a missing script says so.
 command -v jq >/dev/null || exit 0
+# The core brings this Claude back itself (osc7577.sh) when it is the terminal's own program, not a `claude -p`
+# another agent runs. Its Bash tool loses the token, so a command it runs can't replace the report.
+if [ -n "${OSC7577_TOKEN:-}" ]; then
+  [ -z "${CLAUDE_ENV_FILE:-}" ] || echo 'unset OSC7577_TOKEN' >>"$CLAUDE_ENV_FILE"
+  . "$(dirname "$0")/osc7577.sh"
+  owner=$(agent_pid)
+  [ "$owner" != "$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null | jq -r '.foreground.pid // empty' 2>/dev/null)" ] ||
+    resume_report "$owner" claude --resume "$id"
+fi
 # `model=<id>` lets an orchestrator read this Claude's model without the screen; a /model switch
 # mid-session fires no SessionStart, so the label holds the model the session started or resumed with.
 model=$(printf '%s' "$input" | jq -r '.model | if type == "string" then . elif type == "object" then (.id // empty) else empty end' 2>/dev/null)

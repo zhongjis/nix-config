@@ -22,3 +22,6 @@ hc label "$HC_TERMINAL_ID" "resume=codex --no-daemon resume $id" >/dev/null || {
   echo "Herdr can't resume this session after a reboot: hc label failed" >&2
   exit 1
 }
+# The core brings it back itself (osc7577.sh); only a Codex checked to be the foreground one reports.
+. "$(dirname "$0")/osc7577.sh"
+[ "${fg:-}" != "$PPID" ] || resume_report "$PPID" codex --no-daemon resume "$id"
