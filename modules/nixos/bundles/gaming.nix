@@ -44,7 +44,6 @@
     gamescope
     # Vulkan WSI layer: games inside gamescope only see HDR swapchains with it
     gamescope-wsi
-    mangohud
     protonup-qt
     dxvk
 

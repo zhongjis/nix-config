@@ -65,6 +65,7 @@ in {
   myHomeManager.bundles.linux.enable = true;
   myHomeManager.bundles.hyprland.enable = true;
   myHomeManager.bundles.office.enable = true;
+  myHomeManager.mangohud.enable = true;
 
   home.username = "zshen";
   home.homeDirectory = "/home/zshen";
