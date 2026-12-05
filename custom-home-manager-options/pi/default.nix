@@ -36,7 +36,7 @@
     })
   config.programs.mcp.servers);
 
-  mergedMcpServers = convertEnvPlaceholders (lib.recursiveUpdate sharedMcpServers cfg.mcpServers);
+  mergedMcpServers = convertEnvPlaceholders (lib.filterAttrs (_: server: server.enabled or true) (lib.recursiveUpdate sharedMcpServers cfg.mcpServers));
 
   piPackage =
     if cfg.opencodeApiKeyFile == null

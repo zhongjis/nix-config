@@ -51,15 +51,18 @@ in {
       skills = selectedSkills;
       context = builtins.concatStringsSep "\n\n" (map builtins.readFile (commonInstructions ++ [./instructions/shell-tools.md]));
       enableMcpIntegration = true;
-      # pi-config grants read-only agents (Fu Xi, Wenchang) only this server.
-      mcpServers = lib.optionalAttrs (config.programs.mcp.servers ? linear) {
-        linear-readonly = let
-          linear = config.programs.mcp.servers.linear;
-        in {
-          inherit (linear) command;
-          args = map (url: "${url}/readonly") linear.args;
+      # pi-config's codegraph extension provides native codegraph_* tools.
+      mcpServers =
+        {codegraph.enabled = false;}
+        # pi-config grants read-only agents (Fu Xi, Wenchang) only this server.
+        // lib.optionalAttrs (config.programs.mcp.servers ? linear) {
+          linear-readonly = let
+            linear = config.programs.mcp.servers.linear;
+          in {
+            inherit (linear) command;
+            args = map (url: "${url}/readonly") linear.args;
+          };
         };
-      };
       keybindings."app.message.followUp" = "ctrl+shift+enter";
     };
   };

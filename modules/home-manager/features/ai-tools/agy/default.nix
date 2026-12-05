@@ -80,10 +80,6 @@ in {
         harness = "agy";
       };
       enableMcpIntegration = true;
-      mcpServers.codegraph = {
-        command = lib.getExe llmAgentsPackages.codegraph;
-        args = ["serve" "--mcp"];
-      };
       icm.enable = true;
       managedSettings = {
         "$schema" = "https://antigravity.google/schemas/v1/settings.json";
