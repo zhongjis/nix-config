@@ -14,9 +14,6 @@
 
   # MCPs available to all profiles
   commonMcps = {
-    nixos = {
-      command = lib.getExe pkgs.mcp-nixos;
-    };
     # Credentialed servers read their sops secret at launch, so they work in
     # shells and GUI-launched apps alike without exporting secrets globally.
     context7 = {
