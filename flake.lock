@@ -22,11 +22,11 @@
         "nixpkgs-intel-darwin": "nixpkgs-intel-darwin"
       },
       "locked": {
-        "lastModified": 1796471743,
-        "narHash": "sha256-Xe2taFFrchm6xfw76/UDl3MFAB7ZYdu1DGH9nos+he0=",
+        "lastModified": 1796551629,
+        "narHash": "sha256-jJ6KmWKS0VI4fA2VyxzOdFI7BwRHkgOX4IjRbzA5Bi4=",
         "ref": "refs/heads/main",
-        "rev": "01a36dbfebb4c122e206c912d43e89f3ed1ddc3c",
-        "revCount": 323,
+        "rev": "20c187ac9e142f1ec213393d4df6b50408da7edf",
+        "revCount": 324,
         "type": "git",
         "url": "ssh://git@github.com/zhongjis/agent-skills.git"
       },
