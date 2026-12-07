@@ -233,6 +233,41 @@ test("pi: session start and every model switch label the model", async () => {
   }
 });
 
+test("pi: tracks running bg_run tasks in the bg label and clears on completion or shutdown", async () => {
+  const f = fixture(false);
+  const saved = { ...process.env };
+  Object.assign(process.env, f.env);
+  const handlers = {};
+  const bus = {};
+  try {
+    const { default: init } = await import(`${pathToFileURL(join(dir, "pi.ts")).href}?${Date.now()}bg`);
+    init({
+      on: (event, fn) => { handlers[event] = fn; },
+      events: { on: (event, fn) => { bus[event] = fn; } },
+    });
+    const ctx = { mode: "tui", sessionManager: { getSessionId: () => "s-bg" } };
+    handlers.session_start({}, ctx);
+    // Out-of-order terminal event before tool_result must not leak a count.
+    bus["pi-background-tasks:terminal:v1"]({ task: { id: "early" } });
+    handlers.tool_result({ toolName: "bg_run", isError: false, details: { task: { id: "early", status: "running" } } });
+    handlers.tool_result({ toolName: "bg_run", isError: false, details: { task: { id: "t-1", status: "running" } } });
+    handlers.tool_result({ toolName: "bg_run", isError: false, details: { task: { id: "t-2", status: "running" } } });
+    bus["pi-background-tasks:terminal:v1"]({ task: { id: "t-1" } });
+    handlers.session_shutdown();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const bgCalls = f.calls().trim().split("\n").filter((line) => /label t1 bg=/.test(line));
+    assert.deepEqual(bgCalls, [
+      "label t1 bg=",
+      "label t1 bg=1",
+      "label t1 bg=2",
+      "label t1 bg=1",
+      "label t1 bg=",
+    ]);
+  } finally {
+    process.env = saved;
+  }
+});
+
 test("osc7577: reports are signed as herdr-core checks them (its published test vector)", () => {
   const out = execFileSync("sh", ["-c", `. "${join(dir, "osc7577.sh")}"; osc7577_report 74877 1795543200 "argv=$(osc7577_argv nvim -S /home/user/.local/state/nvim/sessions/8f2c1d.vim)"`],
     { env: { ...process.env, OSC7577_TOKEN: "dummy-token-replace-me" } }).toString();

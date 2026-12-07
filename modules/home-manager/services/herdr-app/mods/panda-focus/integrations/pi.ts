@@ -19,9 +19,20 @@ export default function (pi) {
   if (!terminal) return;
   // `hc` lives in ~/.local/bin, which a terminal's PATH may lack.
   const env = { ...process.env, PATH: `${process.env.PATH ?? ""}:${homedir()}/.local/bin` };
+  let isTui = false;
+  const runningBg = new Set();
+  const terminalBg = new Set();
+  const labelBg = () => {
+    const value = runningBg.size > 0 ? `bg=${runningBg.size}` : "bg=";
+    execFile("hc", ["label", terminal, value], { env }, () => {});
+  };
   pi.on("session_start", (_event, ctx) => {
     // Headless runs (RPC, JSON, print) inherit the terminal id from their parent; only the TUI owns the pane.
-    if (ctx?.mode !== "tui") return;
+    isTui = ctx?.mode === "tui";
+    if (!isTui) return;
+    runningBg.clear();
+    terminalBg.clear();
+    labelBg();
     let id;
     try {
       id = ctx?.sessionManager?.getSessionId?.();
@@ -41,6 +52,27 @@ export default function (pi) {
   };
   pi.on("model_select", (event, ctx) => {
     if (ctx?.mode === "tui") labelModel(event?.model);
+  });
+
+  // Track pi-simple-background-tasks via its public tool_result + terminal event (zero vendoring).
+  pi.events?.on?.("pi-background-tasks:terminal:v1", (data) => {
+    const id = data?.task?.id;
+    if (!isTui || typeof id !== "string") return;
+    terminalBg.add(id);
+    if (runningBg.delete(id)) labelBg();
+  });
+  pi.on("tool_result", (event) => {
+    if (!isTui || event?.toolName !== "bg_run" || event?.isError) return;
+    const task = event?.details?.task;
+    if (typeof task?.id === "string" && task.status === "running" && !terminalBg.has(task.id)) {
+      runningBg.add(task.id);
+      labelBg();
+    }
+  });
+  pi.on("session_shutdown", () => {
+    if (!isTui) return;
+    runningBg.clear();
+    labelBg();
   });
 
   // Best effort: a missing label, script or hc only loses the reminder.
