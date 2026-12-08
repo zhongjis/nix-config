@@ -133,6 +133,8 @@ export async function revive(address, { hc, exec, parentLive }) {
   const p = plan(k, { parentLive });
   if (p.error) return { ok: false, error: p.error };
   if (p.check) {
+    const script = p.check.argv[envOf(p.check.argv).length];
+    if ((await exec("test", ["-f", script])).code !== 0) return { ok: false, error: "legacy worker script missing; start a fresh worker with orch" };
     const c = await exec("/usr/bin/env", p.check.argv).catch((e) => ({ code: 1, stdout: "", stderr: String(e) }));
     if (c.code !== 0) return { ok: false, error: `The orchestration checks refused it: ${why(c, "start-worker.sh --check").split("\n")[0]}` };
   }

@@ -148,12 +148,16 @@ export function sessionView({ session, terms, listed, hibernated, now }) {
   return { epic: session.epic, mode: session.mode ?? null, source: sourceOf(session.epic), tasks, summary: summary(tasks) };
 }
 
-// Slots held against --max, counted as the skill's slot-free.sh does: this orchestrator's live w-/r- terminals
-// (labelled orch=<address>) whose own status is working.
+// The fleet has no screen buffer. Match orch's label-based slot count for live workers and reviewers.
 export function slotsOf(terms, orch) {
-  const own = (k) => (typeof k.status === "string" ? k.status : k.status?.state);
-  return terms.filter((k) => (k.state ?? "live") === "live" && k.labels?.orch === orch && /^[wr]-/.test(k.name ?? "")
-    && own(k) === "working").length;
+  return terms.filter((k) => {
+    if ((k.state ?? "live") !== "live" || k.labels?.orch !== orch || !/^[wr]-/.test(k.name ?? "")) return false;
+    const status = typeof k.status === "string" ? k.status : k.status?.state;
+    if (status === "working") return true;
+    const pi = k.status?.app === "pi" || k.program === "pi" || k.program?.name === "pi" || k.kind === "pi";
+    const bg = String(k.labels?.bg ?? "");
+    return pi && (status === "idle" || status === "done") && /^[1-9]\d*$/.test(bg) && Number.isSafeInteger(Number(bg));
+  }).length;
 }
 
 // ----- PRs -------------------------------------------------------------------------------------------------------
