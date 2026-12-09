@@ -13,8 +13,8 @@
 // close; in a detail, a puts the keyboard in the answer field, f focuses or p peeks at the worker, r revives it, o opens
 // the PR. Shared "fleet.open" ({ orch, epic, bead, at }) draws that orchestrator and opens the task, whatever is focused.
 // fleet.fixture / fleet.live switch sample and live data.
-// Motion is native: pulses along the spine and a card's flash (.transition), "Your turn" chips (.loop). Timers are for
-// data and for ending a pulse, never for animation.
+// Motion is native: pulses along the spine and a card's flash (.transition). Timers are for data and for ending a
+// pulse, never for animation.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";

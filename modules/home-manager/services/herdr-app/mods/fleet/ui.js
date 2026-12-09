@@ -42,7 +42,7 @@ export const turnColor = (t, task) => ({
 
 // A state as a mark that reads without its color.
 export function glyph(state, color, size = 12) {
-  if (state === "working" || state === "running") return svg("mods/workspace-chrome/spinner.svg").size(size).flex_none().text_color(color).spin(900);
+  if (state === "working" || state === "running") return svg(`${ME}/ring-working.svg`).size(size).flex_none().text_color(color);
   if (state === "blocked") return svg(`${ME}/alert.svg`).size(size).flex_none().text_color(color);
   if (state === "failed") return svg(`${ME}/failed.svg`).size(size).flex_none().text_color(color);
   if (state === "queued") return svg(`${ME}/queued.svg`).size(size).flex_none().text_color(color);
@@ -75,15 +75,14 @@ export function badge(t, state, text, extra = "") {
 export const keyChip = (t, key) => div().flex_none().h(20).px(6).flex().items_center().rounded(5).bg(t.raised)
   .font_family(mono()).text_size(META).text_color(t.foreground).child(key);
 
-// The turn chip: a border and the turn's color. Yours pulses natively so it reads from across the panel: only a ring
-// behind it breathes, the text stays at full opacity (and its contrast).
+// The turn chip: a border and the turn's color. A static ring sits behind it; the text stays at full opacity
+// (and its contrast).
 export function turnChip(t, task, id) {
   const c = turnColor(t, task);
   const you = task.turn === "you";
   return h_flex().id(id).relative().h(22).px(8).gap(5).flex_none().items_center().rounded(11).border_1().border_color(c)
     .text_size(META).font_medium().text_color(you ? c : t.foreground).tooltip(turnWord(task))
-    .when(you, (el) => el.bg(tint(c, "1a")).child(div().id(`${id}-ring`).absolute().inset_0().rounded(11).border_2().border_color(c)
-      .loop("opacity", { from: 0, to: 0.9, period: 1600 })))
+    .when(you, (el) => el.bg(tint(c, "1a")).child(div().id(`${id}-ring`).absolute().inset_0().rounded(11).border_2().border_color(c)))
     .child(task.turn === "waiting" ? svg(`${ME}/lock.svg`).size(11).flex_none().text_color(c)
       : task.turn === "you" ? svg(`${ME}/user.svg`).size(11).flex_none().text_color(c)
         : div().size(6).flex_none().rounded_full().bg(c))

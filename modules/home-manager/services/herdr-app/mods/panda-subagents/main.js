@@ -179,7 +179,7 @@ export default class SubAgents extends View {
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(r.title))
         .child(waking
           ? h_flex().flex_none().gap(4).items_center().text_size(12).text_color(t.muted)
-            .child(svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.muted).spin(900)).child("Reviving…")
+            .child(svg("mods/panda-subagents/ring-working.svg").size(11).flex_none().text_color(t.muted)).child("Reviving…")
           : h_flex().flex_none().gap(4).items_center().text_size(12).text_color(t.muted)
             .child(svg("mods/panda-focus/moon.svg").size(11).flex_none().text_color(t.dim)).child(ago(r.at, now)))
         .when(Boolean(pic), (el) => el.child(pic));

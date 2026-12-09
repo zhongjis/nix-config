@@ -498,7 +498,7 @@ export default class CiDash extends View {
   }
 
   icon(state, t) {
-    if (state.kind === "running") return svg(icon("spinner")).size(14).flex_none().text_color(t.working).spin(900);
+    if (state.kind === "running") return svg(icon("ring-working")).size(14).flex_none().text_color(t.working);
     return div().w(14).flex_none().text_center().text_size(13).text_color(this.color(state.kind, t)).child(GLYPH[state.kind] ?? "•");
   }
 

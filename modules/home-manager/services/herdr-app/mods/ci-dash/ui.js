@@ -24,7 +24,7 @@ export function pill(t, { label, color, glyph, symbol, spin = false, code = fals
     .when(code, (e) => e.font_family(mono()))
     .when(Boolean(glyph), (e) => e.child(div().flex_none().child(glyph)))
     .when(Boolean(symbol) && !spin, (e) => e.child(svg(icon(symbol)).size(11).flex_none()))
-    .when(spin, (e) => e.child(svg(icon("spinner")).size(11).flex_none().spin(900)))
+    .when(spin, (e) => e.child(svg(icon("ring-working")).size(11).flex_none()))
     .child(div().truncate().child(label));
 }
 
@@ -60,10 +60,10 @@ export function backLink(t, id, label, onClick) {
     .child(div().text_size(12).text_color(t.muted).child(label));
 }
 
-/** A centered spinner with a title and an optional hint, for loading states. */
+/** A centered working mark with a title and an optional hint, for loading states. */
 export function busy(t, title, detail = "") {
   return v_flex().flex_1().min_h(0).items_center().justify_center().gap(10).p(24)
-    .child(svg(icon("spinner")).size(22).flex_none().text_color(t.accent).spin(900))
+    .child(svg(icon("ring-working")).size(22).flex_none().text_color(t.accent))
     .child(div().text_size(13).text_color(t.foreground).child(title))
     .when(Boolean(detail), (e) => e.child(div().text_size(11).text_color(t.dim).child(detail)));
 }

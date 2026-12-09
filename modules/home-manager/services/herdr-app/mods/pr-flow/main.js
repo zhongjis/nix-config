@@ -29,7 +29,7 @@ function factIcon(tone, t) {
   const c = toneColor(t, tone);
   if (tone === "ok") return icon("check", 12, c);
   if (tone === "bad") return icon("cross", 12, c);
-  if (tone === "run") return icon("spinner", 11, c).spin(900);
+  if (tone === "run") return icon("ring-working", 11, c);
   if (tone === "comment" || tone === "warn") return icon("comment", 12, c);
   if (tone === "merge" || tone === "merged") return icon("merge", 12, c);
   return icon("pending", 10, c);
@@ -37,9 +37,9 @@ function factIcon(tone, t) {
 const fact = (f, t) => h_flex().flex_none().gap(4).items_center().child(factIcon(f.tone, t))
   .child(div().text_size(12).text_color(f.tone === "ok" || f.tone === "comment" ? t.muted : toneColor(t, f.tone)).child(f.label));
 
-// Herdr's own agent marks: a spinner working, "!" needing input, a dot done, a ring idle.
+// Herdr's own agent marks: a static ring working, "!" needing input, a dot done, a ring idle.
 function agentMark(status, t) {
-  if (status === "working") return icon("spinner", 11, t.working).spin(900);
+  if (status === "working") return icon("ring-working", 11, t.working);
   if (status === "blocked") return h_flex().size(14).rounded(4).items_center().justify_center().bg(tint(t.blocked, "26", t.hover)).text_size(11).font_bold().text_color(t.blocked).child("!");
   if (status === "done") return div().size(7).rounded(99).bg(t.done);
   return div().size(7).rounded(99).border(1.5).border_color(status === "idle" ? t.idle : t.unknown);
@@ -381,7 +381,7 @@ export default class PrFlow extends View {
         .child(icon("settings", 14, t.muted)))
       .child(h_flex().id("refresh").size(26).flex_none().items_center().justify_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(`${tr("refresh")}  r`)
         .on_click((_e, cx) => this.refreshNow(cx))
-        .child(this.refreshing ? icon("spinner", 14, t.muted).spin(900) : icon("refresh", 14, t.muted)));
+        .child(this.refreshing ? icon("ring-working", 14, t.muted) : icon("refresh", 14, t.muted)));
   }
 
   rowHeight(card) {
@@ -688,7 +688,7 @@ export default class PrFlow extends View {
     const c = toneColor(t, tone);
     if (tone === "ok") return icon("check", 11, c);
     if (tone === "bad") return icon("cross", 11, c);
-    if (tone === "run") return icon("spinner", 10, c).spin(900);
+    if (tone === "run") return icon("ring-working", 10, c);
     return icon("pending", 9, tone === "wait" ? t.foreground : t.dim);
   }
 
