@@ -18,15 +18,14 @@
     },
     "agent-skills": {
       "inputs": {
-        "nixpkgs": "nixpkgs",
-        "nixpkgs-intel-darwin": "nixpkgs-intel-darwin"
+        "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1796753598,
-        "narHash": "sha256-/xr1bcbCCzVwUyB14P/IOhnW5b5nsBMtagxVzxnpzGM=",
+        "lastModified": 1796806658,
+        "narHash": "sha256-i+miEiTBguCNJWefxfXFRSDUFu4+VlvTT5O3+Dfqojc=",
         "ref": "refs/heads/main",
-        "rev": "232afbc39d71458ace7df41767c421cd50c134f8",
-        "revCount": 328,
+        "rev": "2963b736931f8a641eea5ca0bd84dc037c4d5a4b",
+        "revCount": 329,
         "type": "git",
         "url": "ssh://git@github.com/zhongjis/agent-skills.git"
       },
@@ -1480,22 +1479,6 @@
         "owner": "NixOS",
         "repo": "nixpkgs",
         "rev": "a62e6edd6d5e1fa0329b8653c801147986f8d446",
-        "type": "github"
-      }
-    },
-    "nixpkgs-intel-darwin": {
-      "locked": {
-        "lastModified": 1793410479,
-        "narHash": "sha256-HzgjxrLY4AEc0044ZuM5CHbLSWLZgDlay1idmzvvpJs=",
-        "owner": "NixOS",
-        "repo": "nixpkgs",
-        "rev": "fa1373130d5a21c040a47c5dbe1913d59ed91808",
-        "type": "github"
-      },
-      "original": {
-        "owner": "NixOS",
-        "ref": "nixos-26.05",
-        "repo": "nixpkgs",
         "type": "github"
       }
     },
