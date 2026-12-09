@@ -88,6 +88,7 @@ in {
         toolPermission = "always-proceed";
         enableTerminalSandbox = false;
         allowNonWorkspaceAccess = true;
+        altScreenMode = "default";
         # Kept so NixOS commands still work if the terminal sandbox is enabled ad hoc.
         permissions.allow = [
           "read_file(/nix/store)"

@@ -89,6 +89,7 @@
       approval_policy = "never";
       allow_login_shell = true;
       sandbox_mode = "workspace-write";
+      tui.copy_on_select = "always";
 
       shell_environment_policy = {
         "inherit" = "all";
