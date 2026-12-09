@@ -98,7 +98,7 @@
                 "pane": {
                   "header": {
                     "content": {
-                      "mod": "pane"
+                      "mod": "panda-pane"
                     },
                     "reveal": "always",
                     "height": 30,
@@ -142,13 +142,6 @@
                         "props": {
                           "panel": true
                         }
-                      }
-                    },
-                    {
-                      "id": "changes",
-                      "type": "block",
-                      "content": {
-                        "mod": "hunk-review"
                       }
                     },
                     {
@@ -208,6 +201,18 @@
         "props": {
           "role": "sync"
         }
+      }
+    },
+    {
+      "id": "hunk-review",
+      "content": {
+        "mod": "hunk-review"
+      }
+    },
+    {
+      "id": "panda-actions",
+      "content": {
+        "mod": "panda-actions"
       }
     }
   ],

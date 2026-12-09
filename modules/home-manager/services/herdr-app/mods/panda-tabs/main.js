@@ -20,10 +20,9 @@ function togglePanel(id) {
   else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
 }
 
-// A tab's agent status, never by color alone: a spinner, a ring with a "!", or a dot, and its word (words.js, the
-// rail's and the Agents panel's) on hover.
+// A tab's agent status, never by color alone: a dashed ring, a ring with a "!", or a dot, and its word on hover.
 const STATUS = {
-  working: t => svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900),
+  working: t => svg("mods/panda-tabs/working.svg").size(12).text_color(t.working),
   blocked: t => svg("mods/panda-tabs/alert.svg").size(12).text_color(t.blocked),
   done: t => div().size(6).rounded(3).bg(t.done),
 };
@@ -32,10 +31,16 @@ export default class Tabs extends View {
   init(_props, cx) {
     this.pressed = null;
     this.over = null;
+    this.scroll = 0;
+    this.viewport = 0;
+    this.strip = 0;
     this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
-    // Keys: panda-tabs.<panel> (fleet, files, changes, pr, ci) toggles that panel. Not in `herdr-app check`.
+    // Keys: panda-tabs.<panel> toggles a panel in this layout. Not in `herdr-app check`.
     if (checking()) return;
-    cx.spawn(async () => { for (;;) togglePanel(await nextCommand()); });
+    cx.spawn(async () => { for (;;) {
+      const id = await nextCommand();
+      if (["fleet", "files", "pr", "ci"].includes(id)) togglePanel(id);
+    } });
   }
 
   // The side panel is remembered per space: switching shows that space's choice
@@ -64,6 +69,46 @@ export default class Tabs extends View {
     if (this.panels[space.id] === now) return;
     this.panels[space.id] = now;
     localStorage.setItem("panels", JSON.stringify(this.panels));
+  }
+
+  /** The badge is always reachable; remote counts are informative, not launchers. */
+  reviewBadge(space, t) {
+    const current = shared("hunk-review.badge");
+    const badge = current?.space === space?.id && current?.tab === space?.tabs.find(tab => tab.active)?.id ? current : null;
+    const remote = badge?.remote ?? Boolean(space?.machine);
+    const ahead = badge?.ahead ?? 0, files = badge?.files ?? 0, drafts = badge?.drafts ?? 0;
+    const segment = (id, label, tip, enabled, separator) => div().id(`review-${id}`).h_full().px(7).flex().items_center()
+      .text_color((enabled && id !== "menu") ? t.foreground : t.dim).tooltip(tip).accessibility_label(tip)
+      .when(id === "menu", el => el.text_size(14))
+      .when(separator, el => el.border_l(1).border_color(t.border))
+      .when(enabled, el => el.role("button").cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run(`hunk-review.${id}`)))
+      .child(label);
+    const note = remote ? " · hunk runs locally" : "";
+    const commits = `${ahead} commit${ahead === 1 ? "" : "s"}`, changed = `${files} file${files === 1 ? "" : "s"}`;
+    return h_flex().id("review-badge").h(24).flex_none().items_center().rounded(6).overflow_hidden().border_1().border_color(t.border).text_size(11)
+      .when(ahead > 0, el => el.child(segment("branch", `↑${commits}`, `${commits} ahead of ${badge?.base ?? "the base"} (merge base)${note}`, !remote, false)))
+      .when(files > 0, el => el.child(segment("working", changed, `${changed} with uncommitted changes${note}`, !remote, ahead > 0)))
+      .when(drafts > 0, el => el.child(segment("draft", `💬 ${drafts}`, `${drafts} unsent note${drafts === 1 ? "" : "s"}${note}`, !remote, ahead + files > 0)))
+      .child(segment("menu", "≡", "Review menu", true, ahead + files + drafts > 0));
+  }
+
+  /** panda-actions' split button: the main half runs the space's last action, the chevron opens its menu. */
+  actionsButton(space, t) {
+    const saved = space ? shared("panda-actions")?.[space.id] : null;
+    const last = saved?.list?.find(a => a.id === saved.last) ?? null;
+    const half = (id, label, tip, command) => div().id(`actions-${id}`).h_full().px(7).flex().items_center().gap(4)
+      .text_color(t.muted).role("button").cursor_pointer().tooltip(tip).accessibility_label(tip)
+      .hover(s => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run(command))
+      .child(label);
+    return h_flex().id("actions").h(24).flex_none().items_center().rounded(6).overflow_hidden().border_1().border_color(t.border).text_size(11)
+      .child(half("run", `⚡ ${last?.name ?? "Actions"}`, last ? `Run ${last.name}` : "Actions", last ? "panda-actions.run-last" : "panda-actions.menu"))
+      .child(half("menu", "⌄", "Actions menu", "panda-actions.menu").border_l(1).border_color(t.border));
+  }
+
+  clampScroll(offset) {
+    this.scroll = Math.max(0, Math.min(offset, this.strip - this.viewport));
   }
 
   render() {
@@ -110,8 +155,18 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    const enabled = shared("workspace.panels") ?? ["files", "changes"];
+    const enabled = (shared("workspace.panels") ?? ["files"]).filter(id => id !== "changes");
     this.syncPanel(space, panel, body, enabled);
+    if (this.scrollSpace !== space?.id) { this.scrollSpace = space?.id; this.scroll = 0; }
+    // The strip takes vertical wheels too; move the clipped row, never the selection.
+    const zoom = settings().zoom;
+    const measure = key => (size, cx) => {
+      const width = size.width / zoom;
+      if (width === this[key]) return;
+      this[key] = width;
+      this.clampScroll(this.scroll);
+      cx.notify();
+    };
     // Icon-only panel buttons; the label is the tooltip, with its key when it has one.
     const panelButton = (id, label, icon, key) => {
       const on = panel && !panel.hidden && body?.active === id;
@@ -126,12 +181,20 @@ export default class Tabs extends View {
       .on_mouse_up("left", (_e, cx) => { this.pressed = null; drop(null, cx); })
       // A drag that leaves the bar is dropped: its release, out there, never reaches here.
       .on_hover((inside, cx) => { if (!inside && this.pressed !== null) { this.pressed = null; drop(null, cx); } })
-      .on_scroll_wheel(e => { if (Math.abs(e.delta.y) >= 1) run(e.delta.y > 0 ? "tab.prev" : "tab.next"); })
-      .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().children(shown.map(item)))
+      .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().overflow_hidden()
+        .on_size_change(measure("viewport"))
+        .on_scroll_wheel((e, cx) => {
+          const { x, y } = e.delta, before = this.scroll;
+          this.clampScroll(before - (Math.abs(x) > Math.abs(y) ? x : y) / zoom);
+          if (this.scroll !== before) { cx.stop_propagation(); cx.notify(); }
+        })
+        .child(h_flex().id("tab-strip").flex_none().h_full().items_center().gap(3).ml(-this.scroll)
+          .on_size_change(measure("strip")).children(shown.map(item))))
       .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(14), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
+      .child(this.reviewBadge(space, t))
+      .child(this.actionsButton(space, t))
       .when(enabled.includes("fleet"), el => el.child(panelButton("fleet", "Agents", "icons/agent.svg", w?.platform === "macos" ? "⌘⇧A" : "Ctrl+Shift+A")))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
-      .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
       .when(enabled.includes("pr"), el => el.child(panelButton("pr", "Pull requests", "mods/pr-flow/merge.svg")))
       .when(enabled.includes("ci"), el => el.child(panelButton("ci", "CI runs", "mods/ci-dash/ci.svg")))
       .when(w?.buttons, el => el.child(button("minimize", svg("mods/panda-tabs/win-min.svg").size(caption), "Minimize", () => run("window.minimize")))

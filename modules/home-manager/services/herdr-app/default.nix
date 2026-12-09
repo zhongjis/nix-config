@@ -168,6 +168,39 @@ in {
         ${needsKey} = "panda-focus.next-needs";
         # Snoozes the agent in view, or wakes it when it is snoozed.
         ${snoozeKey} = "panda-focus.snooze";
+        # Walks the sidebar's cards in order; Search filters them.
+        ${
+          if pkgs.stdenv.hostPlatform.isDarwin
+          then "cmd-]"
+          else "ctrl-alt-]"
+        } = "panda-focus.next";
+        ${
+          if pkgs.stdenv.hostPlatform.isDarwin
+          then "cmd-["
+          else "ctrl-alt-["
+        } = "panda-focus.prev";
+        ${
+          if pkgs.stdenv.hostPlatform.isDarwin
+          then "cmd-p"
+          else "ctrl-alt-p"
+        } = "panda-focus.search";
+        # Undoes the last Settle batch; opens Clean up (settled agents, idle shells, programs left running).
+        ${
+          if pkgs.stdenv.hostPlatform.isDarwin
+          then "cmd-shift-z"
+          else "ctrl-shift-z"
+        } = "panda-focus.undo";
+        ${
+          if pkgs.stdenv.hostPlatform.isDarwin
+          then "cmd-shift-r"
+          else "ctrl-shift-r"
+        } = "panda-focus.cleanup";
+        # Opens the branch's commits (merge-base with origin/HEAD) in hunk beside the agent.
+        ${
+          if pkgs.stdenv.hostPlatform.isDarwin
+          then "cmd-shift-g"
+          else "ctrl-shift-g"
+        } = "hunk-review.branch";
       };
     };
     # Herdr's default `main` layout with the panda-focus agent cards in the sidebar and an Agents panel on the right.
@@ -180,15 +213,19 @@ in {
       fleet = "${./mods}/fleet";
       # Beads board: open session epics, a session's blocks graph, and each bead's remote, local and session facts (a tab).
       beads = "${./mods}/beads";
-      # Herdr's `spaces` mod with the repo/branch on its own line.
+      # Herdr's `spaces` mod as one calm line per space: PR status dot, ahead/behind, repo and branch on hover.
       panda-spaces = "${./mods}/panda-spaces";
       # panda-spaces' right-click menu on a worktree without a space.
       panda-worktree-menu = ./mods/panda-worktree-menu;
-      # Herdr's `tabs` mod with icon-only Agents/Files/Changes/PR/CI panel buttons.
+      # Herdr's `tabs` mod with the review badge (hunk-review), Actions (panda-actions) and icon-only Agents/Files/PR/CI panel buttons.
       panda-tabs = "${./mods}/panda-tabs";
+      # Saved commands per space (the tab bar's Actions split button); floating, so its commands always run.
+      panda-actions = ./mods/panda-actions;
+      # Herdr's `pane` header with a sub-agent count and unfocused splits receded.
+      panda-pane = "${./mods}/panda-pane";
       # Herdr's `workspace-chrome` footer (Settings, Add machine) with centered icons on the collapsed rail.
       panda-chrome = ./mods/panda-chrome;
-      # Replaces Herdr's shipped `changes` panel (reuses its git listing): inline diffs, opens hunk, sends hunk notes to the tab's agent.
+      # Floating: counts per review scope for panda-tabs' badge, opens them in hunk beside the agent, sends hunk notes to the tab's agent.
       hunk-review = ./mods/hunk-review;
       # herdr.dev/mods/herdrdev/tmux-prefix
       tmux-prefix = ./mods/tmux-prefix;

@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Actions",
+  "palette": [
+    { "title": "Show saved actions", "command": "panda-actions.menu" },
+    { "title": "Run last saved action", "command": "panda-actions.run-last" }
+  ]
+}

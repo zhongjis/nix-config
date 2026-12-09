@@ -45,7 +45,7 @@ const GROUPS = {
   Panels: [
     ["p", "Toggle PR panel", () => togglePanel("pr")],
     ["f", "Toggle Files panel", () => togglePanel("files")],
-    ["d", "Toggle Changes panel", () => togglePanel("changes")],
+    ["d", "Review menu", "hunk-review.menu"],
     ["a", "Toggle CI panel", () => togglePanel("ci")],
   ],
   Mods: [

@@ -7,7 +7,7 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 
 function element() {
-  const node = { key: null, items: [], tip: null };
+  const node = { key: null, items: [], tip: null, handlers: {} };
   const proxy = new Proxy(node, {
     get(target, key) {
       if (key in target) return target[key];
@@ -16,6 +16,9 @@ function element() {
         else if (key === "children") node.items.push(...args[0]);
         else if (key === "id") node.key = args[0];
         else if (key === "tooltip") node.tip = args[0];
+        else if (key === "accessibility_label") node.a11y = args[0];
+        else if (key === "ml") node.left = args[0];
+        else if (key.startsWith("on_")) node.handlers[key] = args.at(-1);
         return proxy;
       };
     },
@@ -34,7 +37,7 @@ const w = { spaces: [], panes: [], agents: [], runs: [], store: new Map(), panel
 const herdr = {
   spaces: () => w.spaces, panes: () => w.panes, agents: () => w.agents, theme: () => ({}), window: () => ({ platform: "linux" }),
   // herdr-panda offers these panels (shared "workspace.panels").
-  shared: (k) => (k === "workspace.panels" ? ["fleet", "files", "changes"] : null), settings: () => ({ zoom: 1 }), checking: () => false, nextCommand: () => new Promise(() => {}),
+  shared: (k) => (k === "workspace.panels" ? ["fleet", "files"] : k === "panda-actions" ? w.actions : w.badge), settings: () => ({ zoom: 1 }), checking: () => false, nextCommand: () => new Promise(() => {}),
   openOverlay() {},
   layout: () => ({ id: "root", children: [{ id: "panel", hidden: w.panel.hidden, children: [] }, { id: "panel-body", active: w.panel.active, children: [] }] }),
   // layout.select / show / hide act on the stand-in panel, as the app would.
@@ -108,5 +111,50 @@ assert.ok(texts(find(tree, "tab-t2")).includes("Mine"), "a tab someone named kee
 assert.ok(texts(find(tree, "tab-t3")).includes("3"), "an unnamed tab with no agent keeps its number");
 assert.equal(find(tree, "status-t1").tip, "Needs you");
 assert.equal(find(tree, "status-t2").tip, "Working");
+
+// A clean tab has only the menu. Counts from the last tab cannot bleed into this one.
+assert.deepEqual(texts(find(tree, "review-badge")), ["≡"]);
+w.badge = { space: "A", tab: "t1", ahead: 2, files: 1, drafts: 3, base: "origin/default", remote: false };
+const withCounts = tabs.render();
+assert.deepEqual(texts(find(withCounts, "review-badge")), ["↑2 commits", "1 file", "💬 3", "≡"]);
+assert.match(find(withCounts, "review-branch").a11y, /origin\/default/);
+w.runs.length = 0;
+for (const id of ["branch", "working", "draft", "menu"]) find(withCounts, `review-${id}`).handlers.on_click();
+assert.deepEqual(w.runs.map(([name]) => name), ["hunk-review.branch", "hunk-review.working", "hunk-review.draft", "hunk-review.menu"]);
+w.badge.remote = true;
+const remote = tabs.render();
+assert.deepEqual(texts(find(remote, "review-badge")), ["↑2 commits", "1 file", "💬 3", "≡"]);
+for (const id of ["branch", "working", "draft"]) {
+  assert.equal(find(remote, `review-${id}`).handlers.on_click, undefined);
+  assert.match(find(remote, `review-${id}`).tip, /runs locally/);
+}
+assert.ok(find(remote, "review-menu").handlers.on_click);
+w.badge.tab = "t2";
+assert.deepEqual(texts(find(tabs.render(), "review-badge")), ["≡"]);
+
+// Actions: with nothing run yet both halves open the menu; after a run the main half reruns the space's last one.
+w.actions = null;
+const noActions = tabs.render();
+assert.deepEqual(texts(find(noActions, "actions")), ["⚡ Actions", "⌄"]);
+w.runs.length = 0;
+for (const id of ["run", "menu"]) find(noActions, `actions-${id}`).handlers.on_click();
+assert.deepEqual(w.runs.map(([name]) => name), ["panda-actions.menu", "panda-actions.menu"]);
+w.actions = { A: { list: [{ id: "x", name: "Test", command: "nix flake check", where: "split" }], last: "x" }, B: { list: [], last: null } };
+const withLast = tabs.render();
+assert.deepEqual(texts(find(withLast, "actions")), ["⚡ Test", "⌄"]);
+w.runs.length = 0;
+find(withLast, "actions-run").handlers.on_click();
+assert.deepEqual(w.runs.map(([name]) => name), ["panda-actions.run-last"]);
+
+// Drive the measured viewport as GPUI does when laid out and then with wheel input.
+const cx = { notify() {}, stop_propagation() {} };
+find(tree, "tab-scroll").handlers.on_size_change({ width: 100 }, cx);
+find(tree, "tab-strip").handlers.on_size_change({ width: 240 }, cx);
+w.runs.length = 0;
+find(tree, "tab-scroll").handlers.on_scroll_wheel({ delta: { x: 0, y: -90 } }, cx);
+assert.equal(find(tabs.render(), "tab-strip").left, -90);
+find(tree, "tab-scroll").handlers.on_scroll_wheel({ delta: { x: -230, y: 0 } }, cx);
+assert.equal(find(tabs.render(), "tab-strip").left, -140, "clamped to the overflow");
+assert.deepEqual(w.runs, [], "scrolling never switches tabs");
 
 console.log("panda-tabs: ok");
