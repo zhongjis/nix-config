@@ -1,6 +1,5 @@
-// panda-spaces checks: a click's terminal and folder (mods/shared/terminal.js), and the worktree list read from the
-// git common dir, so a removed worktree's folder can't freeze it.
-// Run: nix shell nixpkgs#nodejs --command node --experimental-vm-modules modules/home-manager/services/herdr-app/tests/panda-spaces.mjs
+// A click's terminal and folder, the worktree list read from the git common dir, and the wide sidebar.
+// Run: nix shell nixpkgs#nodejs --command node --experimental-vm-modules --test modules/home-manager/services/herdr-app/tests/panda-spaces.mjs
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -10,11 +9,13 @@ import { join } from "node:path";
 import vm from "node:vm";
 
 let execs = [], onExec = () => ({ code: 0, stdout: "", stderr: "" });
-const context = vm.createContext({ console, Date, JSON });
+const published = new Map();
+const context = vm.createContext({ console, Date, JSON, localStorage: new Map() });
+context.localStorage.setItem = (key, value) => context.localStorage.set(key, value);
 const herdr = new vm.SyntheticModule(["exec", "shared", "setShared"], function () {
   this.setExport("exec", async (cmd, args, opts) => { execs.push([cmd, args, opts]); return onExec(cmd, args, opts); });
-  this.setExport("shared", () => null);
-  this.setExport("setShared", () => {});
+  this.setExport("shared", (key) => published.get(key));
+  this.setExport("setShared", (key, value) => published.set(key, value));
 }, { context });
 const cache = new Map();
 async function load(url) {
@@ -31,7 +32,20 @@ const { firstTerminal, firstFolder } = await module("../mods/panda-spaces/termin
 const { Repositories } = await module("../mods/panda-spaces/repos.js");
 // main.js against stand-ins: each native module exports whatever main.js imports from it.
 let liveSpaces = [], livePanes = [], runs = [];
-const stand = { spaces: () => liveSpaces, panes: () => livePanes, run: (name, args) => runs.push([name, args]), home: () => "/home/me" };
+// Record the element tree and interaction handlers at the native GPUI boundary.
+function element() {
+  const node = { attrs: {}, children: [] };
+  const el = new Proxy(node, { get: (target, key) => key in target ? target[key] : (...args) => {
+    if (key === "child") target.children.push(args[0]);
+    else if (key === "when") { if (args[0]) args[1](el); }
+    else target.attrs[key] = args.length === 1 ? args[0] : args;
+    return el;
+  } });
+  return el;
+}
+const stand = { div: element, h_flex: element, v_flex: element, svg: element,
+  spaces: () => liveSpaces, panes: () => livePanes, run: (name, args) => runs.push([name, args]), home: () => "/home/me",
+  shared: (key) => published.get(key), setShared: (key, value) => published.set(key, value) };
 const mainSrc = await readFile(new URL("../mods/panda-spaces/main.js", import.meta.url), "utf8");
 const natives = {};
 for (const [, names, from] of mainSrc.matchAll(/^import \{([^}]+)\} from "([^.][^"]*)";/gm)) {
@@ -69,6 +83,123 @@ repos.refresh({ repo: JSON.stringify(["vps", "/r/.git"]), folder: "/removed-work
 await Promise.all(jobs);
 assert.equal(execs[0][2].cwd, "/r/.git");
 assert.equal(JSON.stringify(repos.groups[JSON.stringify(["vps", "/r/.git"])].worktrees), JSON.stringify([{ folder: "/r", branch: "main" }]));
+
+// GitHub sends the base only when requested; the shared PR entry keeps it separate from the head.
+{
+  const repo = JSON.stringify([null, "/r/.git"]);
+  onExec = (cmd, args) => {
+    if (args.includes("worktree")) return { code: 0, stdout: "worktree /r\nHEAD 1\nbranch refs/heads/topic\n" };
+    if (cmd === "git") return { code: 0, stdout: "git@github.com:example/repo.git" };
+    if (args[0] === "api") return { code: 0, stdout: "me" };
+    const fields = args[args.indexOf("--json") + 1].split(",");
+    const response = { number: 88, headRefName: "topic", baseRefName: "release/next" };
+    return { code: 0, stdout: JSON.stringify([Object.fromEntries(fields.map(field => [field, response[field]]))]) };
+  };
+  await new Promise(resolve => repos.refresh({ repo }, { spawn: (fn) => resolve(fn({ notify() {} })) }));
+  const [pr] = published.get("panda-spaces.prs")["example/repo"];
+  assert.equal(pr.base, "release/next");
+  assert.equal(pr.branch, "topic");
+}
+
+// The wide list's rendered controls: status and click behavior, display names, and hover-only actions.
+{
+  const view = Object.create(Spaces.prototype);
+  const t = { blocked: "#ff0000", working: "#ffff00", done: "green", dim: "gray", ansi3: "#ffff00", muted: "muted", foreground: "bright", ansi6: "teal" };
+  const repo = JSON.stringify([null, "/r/.git"]);
+  const g = { repo, name: "repo", folder: "/r", branch: "topic", ahead: 2, behind: 3 };
+  let pr = { number: 88, repo: "example/repo" };
+  Object.assign(view, { repos: { pr: (git) => git ? pr : null }, pressed: null, hovered: null });
+  // In this repo's Stylix theme ansi3 and `working` are the same yellow: changes requested must still differ from it.
+  for (const [ci, review, color, state] of [
+    ["fail", "CHANGES_REQUESTED", "#ff0000", "CI failing"],
+    ["pending", "CHANGES_REQUESTED", "#ff8000", "changes requested"],
+    ["pending", "APPROVED", "#ffff00", "CI running"],
+    ["pass", "APPROVED", "green", "approved, ready to merge"],
+    [null, "APPROVED", "green", "approved, ready to merge"],
+    ["pass", "REVIEW_REQUIRED", "gray", "waiting for review"],
+  ]) {
+    pr = { ...pr, ci, review };
+    const dot = view.badge(g, t);
+    assert.equal(dot.children[0].attrs.bg, color);
+    assert.equal(dot.children[0].attrs.size, 8);
+    assert.equal(dot.attrs.tooltip, `#88 · ${state}`);
+    assert.equal(dot.attrs.accessibility_label, dot.attrs.tooltip);
+  }
+  const stop = { stop_propagation() {} };
+  runs = [];
+  view.badge(g, t).attrs.on_mouse_up[1]({}, stop);
+  assert.equal(published.get("pr.select").number, 88);
+  assert.deepEqual(runs.map(([name]) => name), ["layout.select", "layout.show"]);
+
+  const r = { w: { id: "s", name: "Owner_topic_with_underscore", named: false, folder: "/w/Owner/topic_with_underscore" }, i: 0, g, count: 2 };
+  view.subs = new Map([[r, { n: 1, live: 1, asleep: 0 }]]);
+  const cx = { notify() {} };
+  const line = row => row.children[0].children;
+  const child = (row, id) => line(row).find(el => el?.attrs?.id === id);
+  const idle = view.row(r, t);
+  assert.equal(idle.attrs.h, 30);
+  assert.equal(idle.children.length, 1);
+  assert.equal(line(idle)[0].attrs.rounded, 2);
+  assert.equal(child(idle, "space-s-name").children[0], "topic_with_underscore");
+  // A folder with `_` in its own name (`my_tool`) is no owner prefix: shown whole.
+  const plain = view.row({ ...r, w: { ...r.w, name: "my_tool", folder: "/w/my_tool" } }, t);
+  assert.equal(child(plain, "space-s-name").children[0], "my_tool");
+  assert.equal(child(idle, "space-s-name").attrs.text_color, "muted");
+  assert.equal(child(idle, "subs-s"), undefined);
+  assert.equal(child(idle, `worktrees-${repo}`), undefined);
+  assert.deepEqual(line(idle).at(-2).children.map(el => el.children[0]), ["↑2", "↓3"]);
+  idle.attrs.on_hover(true, cx);
+  const over = view.row(r, t);
+  assert.equal(child(over, "space-s-name").attrs.text_color, "bright");
+  assert.ok(child(over, "subs-s"));
+  assert.ok(child(over, `worktrees-${repo}`));
+  over.attrs.on_hover(false, cx);
+  assert.equal(child(view.row(r, t), "subs-s"), undefined);
+  const named = view.row({ ...r, w: { ...r.w, named: true, active: true, folder: "/w/elsewhere" } }, t);
+  assert.equal(child(named, "space-s-name").children[0], "Owner_topic_with_underscore");
+  assert.equal(child(named, "space-s-name").attrs.text_color, "bright");
+  // The sessionizer's `<org>_<repo>` is named, but its tail is the folder's own name: the prefix still goes.
+  const org = view.row({ ...r, w: { ...r.w, name: "Acme-Widgets_widgets", named: true, folder: "/w/Acme-Widgets/widgets" } }, t);
+  assert.equal(child(org, "space-s-name").children[0], "widgets");
+  const dotted = view.row({ ...r, w: { ...r.w, name: "acme_site_io", named: true, folder: "/w/acme/site.io" } }, t);
+  assert.equal(child(dotted, "space-s-name").children[0], "site_io");
+  const removed = view.row({ ...r, g: null, gone: { worktree: true } }, t);
+  const name = child(removed, "space-s-name");
+  assert.ok(Object.hasOwn(name.attrs, "line_through"));
+  assert.equal(name.attrs.text_color, "gray");
+  assert.equal(name.attrs.tooltip, "worktree removed — its shells still run there");
+}
+
+// Repo folding and the vacant-worktree summary are separate; only hidden failures raise an alarm.
+{
+  const view = Object.create(Spaces.prototype);
+  const repo = JSON.stringify([null, "/r/.git"]);
+  const g = { repo, folder: "/r", branch: "main", linked: false };
+  const wt = [{ folder: "/r", branch: "main" }, { folder: "/open", branch: "open" }, { folder: "/vacant", branch: "vacant" }];
+  liveSpaces = [{ id: "head", folder: "/r" }, { id: "child", folder: "/open" }];
+  livePanes = [];
+  Object.assign(view, {
+    shown: new Set(["head", "child"]), gone: {}, expanded: new Set([repo]), vacantExpanded: new Set(),
+    git: { [JSON.stringify([null, "/r"])]: g, [JSON.stringify([null, "/open"])]: { ...g, ...wt[1], linked: true } },
+    repos: { groups: { [repo]: { worktrees: wt } }, pr: ({ branch }) => branch === "vacant" ? { ci: "fail" } : null },
+  });
+  const rows = view.ordered(false);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[1].w.id, "child");
+  assert.ok(rows[1].tree);
+  assert.equal(rows[2].summary, 1);
+  assert.equal(rows[0].failed, true);
+  const cx = { notify() {} };
+  view.vacantSummary(rows[2], {}).attrs.on_click({}, cx);
+  const expanded = view.ordered(false);
+  assert.equal(expanded[3].g.folder, "/vacant");
+  assert.equal(expanded[0].failed, false);
+  assert.equal(view.ordered(true).length, 2);
+  view.worktreeChip(expanded[0], {}).attrs.on_mouse_up[1]({}, { ...cx, stop_propagation() {} });
+  const folded = view.ordered(false);
+  assert.equal(folded.length, 1);
+  assert.equal(folded[0].failed, true);
+}
 
 // A click: the shown tab's terminal; without one a new shell tab in a folder that exists, once per burst.
 {

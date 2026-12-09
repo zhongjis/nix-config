@@ -1,11 +1,7 @@
-// Workspace spaces: stable colored avatars, worktrees under their checkout,
-// grouped by machine when more than one is known. After a space's name, the repo
-// its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here,
-// except a green chip counting running main agents (no sub-agents, mainIn in space.js) that opens panda-subagents: on a
-// shown worktree's row those working in it, on a space's row the rest working for that space. Click to go to
-// its first terminal (a new shell tab when it has none), right-click for its menu, drag to reorder. A repo's
-// worktrees go by their branch, folded behind a count on its row; the open ones bright, the rest dim (a click opens
-// one as a space, right-click for panda-worktree-menu). A removed worktree's row goes, unless a space is open there.
+// Workspace spaces: stable colors, worktrees under their checkout, and groups by machine.
+// A row shows ahead/behind and PR status; its agent count and repo fold control appear on hover.
+// Click to go to the first terminal (or open a shell), right-click for the menu, drag to reorder.
+// Vacant worktrees fold into their own summary. Removed folders keep their row if a space is open there.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -65,17 +61,27 @@ function ink(t, color) {
   };
   return contrast(t.background) > contrast(t.foreground) ? t.background : t.foreground;
 }
+// Halfway between two #rrggbb colors: "changes requested" is blocked's red toward working's yellow, an orange no
+// theme key carries (Stylix maps ansi3 and working to the same yellow). Anything else: the first color.
+function mix(a, b) {
+  const rgb = (c) => /^#[0-9a-f]{6}/i.test(c ?? "") ? [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)) : null;
+  const x = rgb(a), y = rgb(b);
+  if (!x || !y) return a;
+  return `#${x.map((v, i) => Math.round((v + y[i]) / 2).toString(16).padStart(2, "0")).join("")}`;
+}
 // panda-subagents' rows (live 50px, hibernated 32px), padding and, under any rows, its key footer (24px): its popup's
 // height for what it will list.
 const subsHeight = (live, asleep) => Math.min(360, Math.max(46, 12 + 50 * live + 32 * asleep + (live + asleep ? 24 : 0)));
 
 export default class Spaces extends View {
   init(_props, cx) {
-    const panels = shared("workspace.panels") ?? ["files", "changes"];
+    const panels = shared("workspace.panels") ?? ["files"];
     const missing = ["pr", "ci", "fleet"].filter(id => !panels.includes(id));
     if (missing.length) setShared("workspace.panels", [...panels, ...missing]);
     this.repos = new Repositories();
     this.expanded = new Set(JSON.parse(localStorage.getItem("worktrees.expanded") ?? "[]"));
+    this.vacantExpanded = new Set();
+    this.hovered = null;
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
@@ -359,7 +365,7 @@ export default class Spaces extends View {
   }
 
   // Spaces in order, each worktree space moved under its main checkout's.
-  ordered() {
+  ordered(collapsed) {
     const sp = spaces(), ps = panes();
     const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
@@ -377,13 +383,19 @@ export default class Spaces extends View {
       group.filter(k => k !== head && !k.g.linked).forEach(k => out.push({ ...k, tree: null }));
       const kids = group.filter(k => k !== head && k.g.linked).map(k => ({ ...k, tree: "└─" }));
       const all = this.repos.groups[r.g.repo]?.worktrees ?? [];
-      for (const wt of all) {
-        if (group.some(k => k.g.folder === wt.folder)) continue;
-        kids.push({ w: { id: wt.folder, name: wt.branch ?? base(wt.folder), machine: r.w.machine }, g: { ...r.g, ...wt, ahead: 0, behind: 0 }, tree: "└─", vacant: true });
-      }
-      if (kids.length) {
-        Object.assign(top, { count: new Set(kids.map(k => k.g.folder)).size, failed: kids.some(k => this.repos.pr(k.g)?.ci === "fail"), open: this.expanded.has(r.g.repo) });
-        out.push(...kids.filter(k => top.open || k.w.active));
+      const vacant = all.filter(wt => !group.some(k => k.g.folder === wt.folder)).map(wt => ({
+        w: { id: wt.folder, name: wt.branch ?? base(wt.folder), machine: r.w.machine },
+        g: { ...r.g, ...wt, ahead: 0, behind: 0 }, tree: "└─", vacant: true,
+      }));
+      const open = this.expanded.has(r.g.repo);
+      const showVacant = !collapsed && open && this.vacantExpanded.has(r.g.repo);
+      const visible = kids.filter(k => open || k.w.active);
+      const hidden = [...kids.filter(k => !visible.includes(k)), ...(showVacant ? [] : vacant)];
+      Object.assign(top, { count: new Set([...kids, ...vacant].map(k => k.g.folder)).size, failed: hidden.some(k => this.repos.pr(k.g)?.ci === "fail"), open });
+      out.push(...visible);
+      if (!collapsed && open && vacant.length) {
+        out.push({ w: top.w, g: top.g, summary: vacant.length, showVacant });
+        if (showVacant) out.push(...vacant);
       }
     }
     return out;
@@ -391,10 +403,9 @@ export default class Spaces extends View {
 
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed) {
-    // The rail has no room for worktrees without a space.
-    const rows = this.ordered().filter(r => !(collapsed && r.vacant));
+    const rows = this.ordered(collapsed);
     this.subs = this.subFilters(rows);
-    const draw = r => r.vacant ? this.vacant(r, t) : collapsed ? this.compact(r, t) : this.row(r, t);
+    const draw = r => r.summary ? this.vacantSummary(r, t) : r.vacant ? this.vacant(r, t) : collapsed ? this.compact(r, t) : this.row(r, t);
     const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
     const loading = m => {
       const layout = machines().find(k => k.name === m)?.layout;
@@ -446,19 +457,7 @@ export default class Spaces extends View {
     });
   }
 
-  // Only what's unusual, after the name: "herdr \u00b7 spike \u21912 \u21931". The repo or
-  // branch goes when the name already says it (a worktree is named after its branch),
-  // and master/main go: nearly every space is on one.
-  gitWhere(g, tree, name) {
-    if (!g) return "";
-    const raw = g.branch ?? "detached";
-    const same = (a) => a.toLowerCase() === name.toLowerCase();
-    const branch = same(raw) || raw === "master" || raw === "main" ? "" : raw;
-    const repo = tree || same(g.name) ? "" : g.name;
-    return [repo, branch].filter(Boolean).join(" \u00b7 ");
-  }
-
-  // Ahead/behind stay on the name line; repo/branch go on their own line below.
+  // Ahead and behind stay visible, independently of PR status.
   gitTail(g, t) {
     return h_flex()
       .flex_none()
@@ -473,11 +472,14 @@ export default class Spaces extends View {
   badge(g, t) {
     const pr = this.repos.pr(g);
     if (!pr) return div();
-    // CI as a mark that reads without its color: passed, failed, running.
-    const ci = { pass: ["check", t.done], fail: ["cross", t.blocked], pending: ["pending", t.working] }[pr.ci];
-    return h_flex().id(`pr-${g.repo}-${g.folder}-${pr.number}`).flex_none().h(22).gap(3).px(6).items_center().rounded(5).text_size(11).text_color(t.muted)
-      .cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
-      .tooltip(pr.title)
+    const [color, state] = pr.ci === "fail" ? [t.blocked, "CI failing"]
+      : pr.review === "CHANGES_REQUESTED" ? [mix(t.blocked, t.working), "changes requested"]
+      : pr.ci === "pending" ? [t.working, "CI running"]
+      : pr.review === "APPROVED" && (pr.ci === "pass" || pr.ci === null) ? [t.done, "approved, ready to merge"]
+      : [t.dim, "waiting for review"];
+    const label = `#${pr.number} · ${state}`;
+    return h_flex().id(`pr-${g.repo}-${g.folder}-${pr.number}`).flex_none().h(22).px(4).items_center().rounded(5)
+      .cursor_pointer().hover(s => s.bg(t.hover)).role("button").accessibility_label(label).tooltip(label)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_mouse_up("left", (_e, cx) => {
         cx.stop_propagation();
@@ -485,8 +487,7 @@ export default class Spaces extends View {
         run("layout.select", { stack: "panel-body", child: "pr" });
         run("layout.show", { id: "panel" });
       })
-      .child(`#${pr.number}`)
-      .when(Boolean(ci), el => el.child(svg(`mods/pr-flow/${ci?.[0]}.svg`).size(11).flex_none().text_color(ci?.[1])));
+      .child(div().size(8).rounded(4).bg(color));
   }
 
   // A branch with its prefix ("feat/") dimmed, so the part that names the work reads first.
@@ -497,13 +498,11 @@ export default class Spaces extends View {
       .child(div().min_w(0).truncate().child(branch.slice(cut)));
   }
 
-  // On a repo's row: a chevron that folds or unfolds its worktrees. Folded, a failing PR among them shows
-  // here, since its own row is hidden.
+  // On a repo's row: a chevron that folds or unfolds its worktrees.
   worktreeChip(r, t) {
-    const alarm = r.failed && !r.open;
     return h_flex().id(`worktrees-${r.g.repo}`).flex_none().h(22).gap(3).px(6).items_center().rounded(5).text_size(11)
-      .text_color(alarm ? t.blocked : t.dim).cursor_pointer().hover(s => s.bg(t.hover).text_color(alarm ? t.blocked : t.foreground))
-      .tooltip(`${r.count} worktree${r.count > 1 ? "s" : ""}${alarm ? ", CI failing on one" : ""}`)
+      .text_color(t.dim).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(`${r.count} worktree${r.count > 1 ? "s" : ""}`)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_mouse_up("left", (_e, cx) => {
         cx.stop_propagation();
@@ -511,8 +510,24 @@ export default class Spaces extends View {
         localStorage.setItem("worktrees.expanded", JSON.stringify([...this.expanded]));
         cx.notify();
       })
-      .when(alarm, el => el.child(svg("mods/pr-flow/cross.svg").size(11).flex_none()))
       .child(svg(`mods/workspace-chrome/chevron-${r.open ? "down" : "right"}.svg`).size(10).flex_none());
+  }
+
+  vacantSummary({ g, summary, showVacant }, t) {
+    const label = `${showVacant ? "−" : "+"}${summary} worktree${summary === 1 ? "" : "s"}`;
+    return h_flex().id(`vacant-${g.repo}`).h(28).flex_none().pl(30).items_center().rounded(8).text_size(11).text_color(t.dim)
+      .cursor_pointer().hover(s => s.bg(t.hover)).role("button").accessibility_label(label)
+      .on_click((_e, cx) => {
+        showVacant ? this.vacantExpanded.delete(g.repo) : this.vacantExpanded.add(g.repo);
+        cx.notify();
+      }).child(label);
+  }
+
+  hoverRow(id, on, cx) {
+    const hovered = on ? id : this.hovered === id ? null : this.hovered;
+    if (hovered === this.hovered) return;
+    this.hovered = hovered;
+    cx.notify();
   }
 
   // Each row's main-agent filter (space.js), read once per render: a shown worktree row takes those working in its
@@ -522,8 +537,9 @@ export default class Spaces extends View {
     const trees = rows.filter((r) => r.tree && r.g?.folder).map((r) => r.g.folder);
     const out = new Map();
     for (const r of rows) {
-      const f = r.tree && r.g?.folder ? { folder: r.g.folder } : r.vacant ? null : { space: r.w.id, except: trees };
-      const live = f ? mainIn(all, f).length : 0;
+      if (r.summary) continue;
+      const f = r.tree && r.g?.folder ? { folder: r.g.folder } : { space: r.w.id, except: trees };
+      const live = mainIn(all, f).length;
       if (live) out.set(r, { filter: f, n: live, live, asleep: 0 });
     }
     return out;
@@ -547,14 +563,18 @@ export default class Spaces extends View {
   // A worktree without a space: the same line as an open one, dimmed; a click opens it.
   vacant(r, t) {
     const { w, g } = r;
-    return h_flex().id(`worktree-${g.repo}-${g.folder}`).h(28).flex_none().px(8).gap(9).items_center().rounded(8).cursor_pointer().hover(s => s.bg(t.hover))
+    const id = `worktree-${g.repo}-${g.folder}`;
+    const hovered = this.hovered === id;
+    const subs = this.subs?.get(r);
+    return h_flex().id(id).h(28).flex_none().px(8).gap(9).items_center().rounded(8).cursor_pointer().hover(s => s.bg(t.hover))
+      .on_hover((on, cx) => this.hoverRow(id, on, cx))
       .tooltip(`Open ${base(g.folder)} as a space`)
       .on_click(() => run("space.new", { folder: g.folder, machine: w.machine ?? "" }))
       .on_mouse_down("right", () => this.worktreeMenu(r))
       .child(h_flex().pl(22).flex_none().child(svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.dim)))
-      .child(this.branchLabel(g.branch ?? w.name, t.muted, t))
+      .child(this.branchLabel(g.branch ?? w.name, hovered ? t.foreground : t.muted, t))
       .child(div().flex_1())
-      .when(Boolean(this.subs?.get(r)), el => el.child(this.subChip(w, this.subs.get(r), t)))
+      .when(hovered && Boolean(subs), el => el.child(this.subChip(w, subs, t)))
       .child(this.badge(g, t));
   }
 
@@ -567,23 +587,29 @@ export default class Spaces extends View {
   row(r, t) {
     const { w, i, g, tree, gone } = r;
     const on = w.active;
-    // A worktree goes by its branch; a name the person gave its space comes first, the branch under it.
-    const branch = tree ? g?.branch ?? null : null;
-    const own = Boolean(branch) && w.named && w.name !== branch;
-    // A removed folder says so: its shells still run there, and a click opens a new one elsewhere.
-    const where = gone ? `${gone.worktree ? "worktree" : "folder"} removed` : tree ? (own ? branch : "") : this.gitWhere(g, tree, w.name);
+    const id = `space-${w.id}`;
+    const hovered = this.hovered === id;
+    const prefix = w.name.indexOf("_");
+    // An owner prefix goes only where the rest is the folder's own name: the sessionizer's `<org>_<repo>` (named for
+    // it), or one Herdr made that way. A name the person typed, or a folder with `_` in it (`my_tool`), shows whole.
+    const made = prefix > 0 && w.name.slice(prefix + 1) === base(w.folder ?? "").replace(/\./g, "_");
+    const label = made ? w.name.slice(prefix + 1) : w.name;
+    const detail = gone ? `${gone.worktree ? "worktree" : "folder"} removed — its shells still run there`
+      : [w.name, g && `${g.name} · ${g.branch ?? "detached"}`].filter(Boolean).join("\n");
     const subs = this.subs?.get(r);
+    const color = fill(t, (shared("space.colors") ?? {})[w.id] ?? "ansi6");
     return v_flex()
       .relative()
-      .id(`space-${w.id}`)
+      .id(id)
       .px(8)
-      .h(rowHeight({ tree }) + (where ? 16 : 0))
+      .h(rowHeight({ tree }))
       .flex_none()
       .justify_center()
       .rounded(8)
       .cursor_pointer()
       .when(on, (el) => el.bg(t.selected))
       .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
+      .on_hover((over, cx) => this.hoverRow(id, over, cx))
       .when(this.pressed === i && this.over !== i, (el) => el.opacity(0.5))
       .when(this.pressed !== null && this.over === i && this.pressed !== i, (el) => el.child(
         div().absolute().left(0).right(0).h(2).bg(t.accent)
@@ -627,22 +653,22 @@ export default class Spaces extends View {
           .gap(9)
           .items_center()
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.dim)))
-          .when(!tree, el => el.child(this.avatar(w, t, [...w.name][0]?.toUpperCase() ?? "?")))
+          .when(!tree, el => el.child(div().size(8).rounded(2).flex_none().bg(color)))
           // The name gives way first when the row is short of room; what follows it keeps its size.
-          .child(branch && !own ? this.branchLabel(branch, t.foreground, t) : div().min_w(0).truncate().text_color(t.foreground).child(w.name))
-          .child(div().flex_1())
+          .child(div().id(`${id}-name`).flex_1().min_w(0).truncate().tooltip(detail)
+            .text_color(gone ? t.dim : on || hovered ? t.foreground : t.muted)
+            .when(Boolean(gone), el => el.line_through()).child(label))
+          .when(hovered && Boolean(subs), el => el.child(this.subChip(w, subs, t)))
+          .when(hovered && Boolean(r.count), el => el.child(this.worktreeChip(r, t)))
+          .when(Boolean(r.failed), el => el.child(div().id(`${id}-worktrees-failing`).size(8).rounded(4).flex_none().bg(t.blocked)
+            .tooltip("CI failing on a hidden worktree")))
           .when(Boolean(g?.ahead || g?.behind), el => el.child(this.gitTail(g, t)))
-          .child(this.badge(g, t))
-          .when(Boolean(subs), el => el.child(this.subChip(w, subs, t)))
-          .when(Boolean(r.count), el => el.child(this.worktreeChip(r, t))),
-      )
-      .when(Boolean(where), (el) => el.child(
-        div().pl(tree ? 44 : 27).min_w(0).truncate().text_size(11).text_color(t.dim).child(where),
-      ));
+          .child(this.badge(g, t)),
+      );
   }
 
-  // The rail: each space's avatar color, with the same letter as its wide row; its name on hover. The active one is the raised
-  // band with the accent bar at its edge (the rail's only bar). Its PR chip has no room here: only a failing check
+  // The rail: each space's avatar color and initial, with its full name on hover. The active one is the raised
+  // band with the accent bar at its edge (the rail's only bar). There's no separate PR dot here: only a failing check
   // shows, as a mark on the avatar's corner. Agent state stays in the agents list, so no ring.
   compact({ w, g }, t) {
     const failing = this.repos.pr(g)?.ci === "fail";
@@ -709,7 +735,11 @@ export default class Spaces extends View {
       .child(v_flex().id("spaces-list").flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always")
         // Released anywhere in the list, or the pointer leaving it (Herdr reports no release outside), ends a drag.
         .on_mouse_up("left", (_e, cx) => { if (this.pressed === null) return; this.endDrag(); cx.notify(); })
-        .on_hover((on, cx) => { if (on || this.pressed === null) return; this.endDrag(); cx.notify(); })
+        .on_hover((on, cx) => {
+          if (on) return;
+          if (this.hovered !== null) this.hoverRow(this.hovered, false, cx);
+          if (this.pressed !== null) { this.endDrag(); cx.notify(); }
+        })
         .children(this.grouped(t, collapsed)));
   }
 }
