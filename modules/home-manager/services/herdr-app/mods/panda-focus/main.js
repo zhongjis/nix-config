@@ -2,9 +2,10 @@
 // Below, as in T3: Working (busy agents, folded) and Settled (put away by hand until new work brings them back).
 // Settled lives on the agent's own terminal as `settled=<ms>:<turn>`: it ends with the terminal, every mod
 // sees it, and a turn ended since says there was new work even while no window watched. Looking doesn't count.
-// Settled Claude Code, Pi or Codex is also freed at once (by its Settle or by Clear): the agent is exited as a person
-// would, the resume command it prints is kept (shared "panda-focus.closed"), and its pane closes. Clicking that
-// closed row resumes it in a new tab.
+// Settled Claude Code, Pi, Codex or Copilot is freed at once: the agent exits, its resume command is kept
+// (shared "panda-focus.closed"), and its pane closes. Click the closed row to resume it. Clean up can close
+// settled agents without keeping rows, forget closed rows, and close shells a settled agent left behind.
+// A short-lived Undo batch keeps the resume information even for rows removed during cleanup.
 // Snoozed, as T3's threads: `snoozed=<wake ms>:<ms snoozed>` on the terminal hides the agent on a Snoozed shelf (still
 // running) until its wake time, until it needs the person (blocked), or until Wake. Pinning or settling ends it.
 // Reboots: each local Claude Code, Pi or Codex terminal is kept by the core and labelled with the line that resumes
@@ -30,10 +31,11 @@
 // "panda-focus.since" publishes them for the Agents panel.
 // Keys, as mod commands (`panda-focus.<command>`): settle, next-needs (the next agent, in rail order, that is stuck or
 // has a task waiting on the person; for such an orchestrator also the Agents panel at that task), snooze (the snooze
-// menu, or wake when the agent in view is snoozed), wake.
+// menu, or wake when the agent in view is snoozed), wake, undo (the last Settle batch), next / prev (the rail's cards
+// in order), search (the card filter) and cleanup (the Clean up popup).
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, ScrollHandle, Input, InputState } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, run, openOverlay, closeOverlay, checking, hc, exec, notify, theme, shared, setShared, setAgentOrder, props, nextCommand, settings, layout, home, readTextFile, window } from "herdr";
 import { namer, termName } from "./name.js";
 import { kidStatus, descendants, treeStatus, isOrchName } from "./tree.js";
@@ -79,6 +81,9 @@ const GRACE = 2000;
 const byAddress = (x, y) => x.address.localeCompare(y.address);
 // Closed settled agents: [{key, title, space, cwd, program, argv, at}], newest first.
 const CLOSED = "panda-focus.closed";
+const UNDO = "panda-focus.undo", UNDO_MS = 10000;
+const ACTION = "panda-focus.action";
+const UNREAD = "panda.unread";
 // Hibernated workers: [{address, name, parent, space, cwd, line, at, title, program}], newest first.
 const HIBERNATED = "panda-focus.hibernated";
 // A snooze picked in the menu, for the sidebar to write: {address, until, at}. The menu closes as it's picked,
@@ -86,9 +91,10 @@ const HIBERNATED = "panda-focus.hibernated";
 const SNOOZE = "panda-focus.snooze";
 // How each agent exits from its prompt, and the resume line it prints then (both checked by hand: Claude Code
 // "Resume this session with: claude --resume <uuid>", Pi "To resume this session: pi --session <id>", Codex
-// "To continue this session, run: codex resume <uuid>"; a Codex quit before its first message prints none).
-const EXIT = { "claude-code": ["ctrl+c", "ctrl+c"], pi: ["ctrl+d"], codex: ["ctrl+c", "ctrl+c"] };
-const RESUME = /claude --resume [0-9a-f-]{36}|pi --session [0-9a-zA-Z-]+|codex resume [0-9a-f-]{36}/g;
+// "To continue this session, run: codex resume <uuid>"; a Codex quit before its first message prints none; Copilot
+// "Resume     copilot --resume=<uuid>" in its exit summary).
+const EXIT = { "claude-code": ["ctrl+c", "ctrl+c"], pi: ["ctrl+d"], codex: ["ctrl+c", "ctrl+c"], copilot: ["ctrl+c", "ctrl+c"] };
+const RESUME = /claude --resume [0-9a-f-]{36}|pi --session [0-9a-zA-Z-]+|codex resume [0-9a-f-]{36}|copilot --resume=[0-9a-f-]{36}/g;
 // Codex must run with --no-daemon inside herdr-core, or its commands run outside it: its printed line gets the flag.
 const resumeLine = (line) => line.replace(/^codex resume /, "codex --no-daemon resume ");
 const pause = () => exec("sleep", ["0.3"]).catch(() => null);
@@ -230,8 +236,22 @@ const sameSummaries = (x, y) => {
 
 export default class Focus extends View {
   init(_props, cx) {
-    // This mod opened as its own snooze menu (props().snooze): no timers, passes or commands of its own.
-    if (props()?.snooze) return;
+    // Popup copies send their picks back to the sidebar; they do not run its background passes.
+    if (props()?.snooze || props()?.cardMenu || props()?.cleanup) return;
+    this.search = InputState.new({ placeholder: "Search agents" });
+    this.searchAt = 0;
+    this.searchKeys = cx.focus_handle();
+    this.searchScroll = ScrollHandle.new();
+    this.search.on("focus", (_e, cx) => { this.searchFocused = true; cx.notify(); });
+    this.search.on("blur", (_e, cx) => { this.searchFocused = false; cx.notify(); });
+    this.search.on("change", (_e, cx) => {
+      this.searchAt = 0;
+      this.searchScroll.scroll_to_item(0);
+      cx.notify();
+    });
+    this.search.on("submit", (_e, cx) => this.submitSearch?.(cx));
+    this.foreground = new Map();
+    this.exits = new Map();
     // Each agent's last state, when we saw it set going or come back (ms; 0: before we were watching), the turns
     // it had ended then, and for one that just stopped, when its run started.
     this.changed = JSON.parse(localStorage.getItem("changes") ?? "{}");
@@ -240,7 +260,8 @@ export default class Focus extends View {
     this.napOpen = localStorage.getItem("snoozed-open") === "true";
     this.limit = FIRST;
     // Labels written but not back from the core yet: label → address → value ("" = removed).
-    this.pending = { settled: {}, snoozed: {} };
+    this.pending = { settled: {}, snoozed: {}, [UNREAD]: {} };
+    this.labelWrites = new Map();
     // Agents being exited by retire() right now: only these read "closing".
     this.closing = new Set();
     this.hovered = null;
@@ -276,10 +297,13 @@ export default class Focus extends View {
       localStorage.setItem("pins-moved", "true");
     }
     cx.timer.every(2000, () => this.movePins());
+    cx.spawn(async (cx) => this.scanCleanup(cx));
+    cx.timer.every(5000, (cx) => this.scanCleanup(cx));
     // Orchestrators' task summaries: soon after start, then every ORCH_EVERY while the window shows.
     cx.timer.every(ORCH_EVERY, (cx) => this.summarize(cx));
     cx.timer.after(2000, (cx) => this.summarize(cx));
-    // `panda-focus.<command>` (keys.json): settle (cmd-shift-s), next-needs, snooze, wake; see the *Key handlers in render.
+    // `panda-focus.<command>` (keys.json): settle, next-needs, snooze, wake, undo, next, prev, search, cleanup; see the
+    // *Key handlers in render.
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
@@ -287,6 +311,15 @@ export default class Focus extends View {
         else if (c === "next-needs") this.needsKey?.(cx);
         else if (c === "snooze") this.snoozeKey?.(cx);
         else if (c === "wake") this.wakeKey?.(cx);
+        else if (c === "undo") this.undo(cx);
+        else if (c === "next" || c === "prev") this.walk?.(c === "next" ? 1 : -1, cx);
+        else if (c === "search") {
+          this.clearUndo();
+          if (narrow()) {
+            expandSidebar();
+            this.searchAfterExpand = true;
+          } else this.search.focus();
+        } else if (c === "cleanup") this.cleanupKey?.();
         cx.notify();
       }
     });
@@ -355,20 +388,91 @@ export default class Focus extends View {
   setLabel(key, addr, value, cx) {
     this.pending[key][addr] = value;
     cx.spawn(async (cx) => {
-      const r = await hc(["label", addr, `${key}=${value}`]).catch((e) => ({ code: 1, stderr: String(e) }));
+      // Settle and Undo may overlap. The final write must not be overtaken by the first CLI call.
+      const id = `${key}:${addr}`;
+      const previous = this.labelWrites.get(id);
+      const write = (async () => {
+        await previous;
+        return hc(["label", addr, `${key}=${value}`]).catch((e) => ({ code: 1, stderr: String(e) }));
+      })();
+      this.labelWrites.set(id, write);
+      const r = await write;
+      if (this.labelWrites.get(id) === write) this.labelWrites.delete(id);
       if (r.code === 0) return;
-      delete this.pending[key][addr];
+      if (this.pending[key][addr] === value) delete this.pending[key][addr];
       notify({ title: "Couldn't update the agent", body: r.stderr.trim(), level: "error" });
       cx.notify();
     });
   }
 
-  // Frees a settled agent: exits it, keeps the resume line that appears, closes its pane. Local Claude Code and
-  // Pi only. When no new resume line shows (a draft in the prompt, a slow exit), it stays settled by label only,
-  // and the next Settle or Clear tries again. One run per agent at a time; only while it runs does its row say
+  // Each batch owns the exit records even after the async task ends. Clearing the notice does not interrupt an exit.
+  recordUndo(entries, cx) {
+    if (!entries.length) return;
+    const at = Date.now();
+    const batch = new Map(at - (this.undoAt ?? 0) < UNDO_MS ? this.undoBatch : []);
+    for (const entry of entries) {
+      if (!entry.address && [...batch.values()].some((x) => x.row?.key === entry.row.key)) continue;
+      batch.set(entry.address ?? entry.row.key, entry);
+    }
+    this.undoBatch = batch;
+    this.undoAt = at;
+    setShared(UNDO, { n: batch.size, at });
+    this.undoTimer?.cancel();
+    this.undoTimer = cx.timer.after(UNDO_MS, () => this.clearUndo());
+  }
+
+  clearUndo() {
+    if (!this.undoBatch) return;
+    this.undoBatch = null;
+    this.undoTimer?.cancel();
+    setShared(UNDO, null);
+  }
+
+  undo(cx) {
+    const batch = this.undoBatch;
+    if (!batch) return;
+    this.clearUndo();
+    if (Date.now() - this.undoAt >= UNDO_MS) return;
+    for (const entry of batch.values()) {
+      entry.undone = true;
+      if (entry.address && terminals().some((k) => k.address === entry.address && k.state === "live")) {
+        this.setSettled(entry.address, "", cx);
+      }
+      if (entry.row && !this.exits.has(entry.address)) this.resume(entry.row, cx);
+    }
+  }
+
+  forget(r) {
+    setShared(CLOSED, (shared(CLOSED) ?? []).filter((x) => x.key !== r.key));
+  }
+
+  resume(r, cx) {
+    cx.spawn(async () => {
+      const there = r.cwd && (await exec("test", ["-d", r.cwd]).catch(() => ({ code: 1 }))).code === 0;
+      if (!there) {
+        // A cleanup row may not be saved on the shelf; retain it when undo cannot launch it.
+        const closed = shared(CLOSED) ?? [];
+        if (!closed.some((x) => x.key === r.key)) setShared(CLOSED, [r, ...closed]);
+        notify({ title: "Can't resume", body: `${r.title}: its folder is gone (${r.cwd ?? "unknown"}).`, level: "error" });
+        return;
+      }
+      this.forget(r);
+      // Pi resumes only in its own folder; the space may be gone since.
+      if (spaces().some((s) => s.id === r.space)) run("tab.new", { space: r.space, folder: r.cwd, argv: r.argv });
+      else run("space.new", { folder: r.cwd, argv: r.argv });
+    });
+  }
+
+  // Frees a settled agent: exits it, keeps the resume line that appears (as a closed row unless `keep` is false),
+  // closes its pane. When no new resume line shows (a draft in the prompt, a slow exit), it stays settled by label
+  // only, and the next Settle or Clear tries again. One run per agent at a time; only while it runs does its row say
   // "closing".
-  retire(a, cx) {
-    if (!closable(a) || this.closing.has(a.address)) return;
+  retire(a, cx, keep = true) {
+    const existing = this.exits.get(a.address);
+    if (existing) return existing;
+    const entry = { address: a.address, row: null, undone: false };
+    if (!closable(a)) return entry;
+    this.exits.set(a.address, entry);
     this.closing.add(a.address);
     const k = terminals().find((k) => k.address === a.address);
     const rec = { key: `${a.address}-${Date.now()}`, title: namer()(a), space: a.space, cwd: k?.cwd,
@@ -378,6 +482,7 @@ export default class Focus extends View {
       try {
         const read = async () => ((await hc(["read", a.address, "--lines", "80"]).catch(() => null))?.stdout ?? "").match(RESUME) ?? [];
         const before = (await read()).length;
+        if (entry.undone) return;
         for (const [i, k] of keys.entries()) {
           if (i) await pause();
           await hc(["keys", a.address, k]).catch(() => null);
@@ -389,16 +494,20 @@ export default class Focus extends View {
           if (found.length > before) line = resumeLine(found.at(-1));
         }
         if (!line) {
-          notify({ title: "Settled, still running", body: `${rec.title}: no resume command appeared, so it was left open.`, level: "warning" });
+          if (!entry.undone) notify({ title: "Settled, still running", body: `${rec.title}: no resume command appeared, so it was left open.`, level: "warning" });
           return;
         }
-        setShared(CLOSED, [{ ...rec, argv: line.split(" "), at: Date.now() }, ...(shared(CLOSED) ?? [])]);
+        entry.row = { ...rec, argv: line.split(" "), at: Date.now() };
+        if (keep) setShared(CLOSED, [entry.row, ...(shared(CLOSED) ?? [])]);
         await this.closePane(a.pane);
+        if (entry.undone) this.resume(entry.row, cx);
       } finally {
+        this.exits.delete(a.address);
         this.closing.delete(a.address);
         cx.notify();
       }
     });
+    return entry;
   }
 
   // Check at closure, not before the agent exits: other tabs may have gone meanwhile.
@@ -640,11 +749,98 @@ export default class Focus extends View {
         .child(div().flex_none().text_size(12).text_color(t.muted).child(wakes(p.until, now)))));
   }
 
+  // Foreground is authoritative from the core, not a pane title or a stale launch argv.
+  async scanCleanup(cx) {
+    if (this.scanning || !window()?.visible) return;
+    this.scanning = true;
+    try {
+      const attached = new Set(panes().map((p) => p.terminal));
+      const listed = new Set(agents().map((a) => a.address));
+      const candidates = terminals().filter((k) => attached.has(k.address) && !listed.has(k.address)
+        && k.state === "live" && !k.status && !k.program?.agent);
+      this.foreground = new Map(await Promise.all(candidates.map(async (k) => [k.address, await this.inspect(k.address)])));
+    } finally {
+      this.scanning = false;
+      cx.notify();
+    }
+  }
+
+  menuButton(t, id, label, action) {
+    return h_flex().id(id).h(30).px(8).gap(8).items_center().rounded(5).flex_none()
+      .cursor_pointer().role("button").accessibility_label(label).text_color(t.foreground)
+      .hover((el) => el.bg(t.hover)).on_click(action).child(label);
+  }
+
+  ask(action) {
+    setShared(ACTION, action);
+    closeOverlay(props().overlay);
+  }
+
+  showSnooze(address) {
+    openOverlay({ mod: "panda-focus", kind: "popup", at: "pointer", width: 220,
+      height: 42 + 31 * snoozes(Date.now()).length, props: { snooze: address } });
+  }
+
+  cardMenu(t, item) {
+    const { address, pane, pinned, snooze, settle, unread } = item;
+    const button = (id, label, action) => this.menuButton(t, `menu-${id}`, label, action);
+    const command = (name, args) => () => { this.ask({ kind: "dismiss" }); run(name, args); };
+    return v_flex().size_full().p(5).bg(t.popover).text_size(13)
+      .child(button("pin", pinned ? "Unpin" : "Pin", command("terminal.pin", { terminal: address, pinned: !pinned })))
+      .when(snooze, (el) => el.child(button("snooze", "Snooze ›", () => {
+        this.ask({ kind: "dismiss" });
+        this.showSnooze(address);
+      })))
+      .when(settle, (el) => el.child(button("settle", "Settle", () => this.ask({ kind: "settle", address }))))
+      .when(unread, (el) => el.child(button("unread", "Mark unread", () => this.ask({ kind: "unread", address }))))
+      .when(Boolean(pane), (el) => el
+        .child(button("rename", "Rename pane", command("pane.rename", { pane })))
+        .child(button("close", "Close pane", command("pane.close", { pane }))));
+  }
+
+  cleanupMenu(t, groups) {
+    this.cleanupOpen ??= {};
+    const button = (id, label, action) => this.menuButton(t, id, label, action);
+    return v_flex().id("cleanup-menu").size_full().p(5).overflow_y_scroll().bg(t.popover).text_size(13)
+      .child(div().px(8).py(5).text_color(t.muted).child("Clean up"))
+      .children(groups.map(({ kind, label, items }) => v_flex().flex_none()
+        .child(button(`cleanup-${kind}`, `${this.cleanupOpen[kind] ? "⌄" : "›"} ${label} (${items.length})`, (_e, cx) => {
+          this.cleanupOpen[kind] = !this.cleanupOpen[kind];
+          this.confirmStop = null;
+          cx.notify();
+        }))
+        .when(this.cleanupOpen[kind], (el) => el
+          .when(kind === "settled" && items.length > 0, (box) => box.child(button("cleanup-all", "Close all", () =>
+            this.ask({ kind: "cleanup", group: kind, keys: items.map((x) => x.key) }))))
+          .children(items.map((item) => {
+            const confirm = kind === "programs" && this.confirmStop === item.key;
+            return h_flex().ml(8).gap(6).items_center()
+              .child(div().flex_1().min_w(0).truncate().child(item.title))
+              .child(button(`cleanup-item-${item.key}`, confirm ? "Confirm stop" : kind === "programs" ? "Stop" : "Close", (_e, cx) => {
+                if (kind === "programs" && !confirm) {
+                  this.confirmStop = item.key;
+                  cx.notify();
+                } else this.ask({ kind: "cleanup", group: kind, keys: [item.key], foreground: item.foreground });
+              }));
+          })))));
+  }
+
   render(cx) {
     const t = theme(), now = Date.now();
     if (props()?.snooze) return this.snoozeMenu(t);
+    if (props()?.cardMenu) return this.cardMenu(t, props().cardMenu);
+    if (props()?.cleanup) return this.cleanupMenu(t, props().cleanup);
     const every = agents(), all = terminals(), ps = panes(), sp = spaces();
+    const title = namer();
+    const query = this.search.value().trim().toLowerCase();
+    const searching = Boolean(query) || this.searchFocused;
+    const matches = (name) => name.toLowerCase().includes(query);
     const list = every;
+    const action = shared(ACTION);
+    if (action) {
+      setShared(ACTION, null);
+      if (action.kind !== "settle" && action.kind !== "cleanup") this.clearUndo();
+    }
     const listed = new Map(every.map((a) => [a.address, a.status]));
     const term = new Map(all.map((k) => [k.address, k]));
     // Live orchestrators, and the task summary of each (shared "orch.summary", written by summarize()).
@@ -653,7 +849,7 @@ export default class Focus extends View {
     const sums = shared(ORCH) ?? {};
     const sumOf = (a) => (this.orchs.has(a.address) ? sums[a.address] : undefined);
     for (const [key, m] of Object.entries(this.pending)) {
-      for (const [k, v] of Object.entries(m)) if (!term.has(k) || (term.get(k).labels?.[key] ?? "") === v) delete m[k];
+      for (const [k, v] of Object.entries(m)) if (!term.has(k) || (!this.labelWrites.has(`${key}:${k}`) && (term.get(k).labels?.[key] ?? "") === v)) delete m[k];
     }
     // A `<ms>:<n>` label (settled, snoozed) as numbers, the one just written first; null when unset.
     const label = (key, a) => {
@@ -675,8 +871,15 @@ export default class Focus extends View {
       const s = settledAt(a);
       if (s && (busy(a) || (term.get(a.address)?.turn ?? 0) > s[1])) this.setSettled(a.address, "", cx);
     }
+    // The core changes done → idle when seen. Our unread label keeps that completed turn done until
+    // a sidebar visit or new activity; it never changes the core's state or outranks working/blocked.
+    const unreadAt = (a) => label(UNREAD, a)?.[0];
+    const canUnread = (a) => ["idle", "done"].includes(a.status) && (term.get(a.address)?.turn ?? 0) > 0 && !busy(a);
+    for (const a of every) {
+      if (unreadAt(a) != null && (BUSY.has(a.status) || unreadAt(a) !== term.get(a.address)?.turn)) this.setLabel(UNREAD, a.address, "", cx);
+    }
     // It with what's under it (tree.js).
-    const state = (a) => treeStatus(a.status, kids.get(a.address));
+    const state = (a) => treeStatus(a.status === "idle" && unreadAt(a) != null ? "done" : a.status, kids.get(a.address));
     const running = (a) => state(a) === "working";
     // Pins are the core's (`herdr.pinned`), so the phone and every window share them: pinned agents stay up top,
     // whatever their state. Shared "agents.pins" only keeps this window's hand-made order; new pins go last.
@@ -765,7 +968,6 @@ export default class Focus extends View {
     const find = (n) => n?.id === "sidebar-lists" ? n : (n?.children ?? []).map(find).find(Boolean);
     if (find(layout())?.active !== "lists") setAgentOrder([...pinned, ...out, ...work, ...nap, ...put].map((a) => a.address));
 
-    const title = namer();
     // The ticker: a sub-agent's status flip or fresh `orch.in` label is news for the cards above it, shown for TICK. One
     // timer per tick wakes the render that fades it; the render after FADE drops it.
     const news = new Map(), alive = new Set();
@@ -813,6 +1015,7 @@ export default class Focus extends View {
     // Brought back, it's news again: the top of the list. Brought back by the person (`look`), it's also what
     // they look at next; new work bringing it back on its own never moves their focus.
     const unsettle = (a, cx, look = false, key = "settled") => {
+      this.clearUndo();
       if (look) run("agent.focus", { terminal: a.address });
       this.setLabel(key, a.address, "", cx);
       this.changed[a.address] = { ...this.changed[a.address], at: Date.now(), start: null };
@@ -822,7 +1025,11 @@ export default class Focus extends View {
     // one in the background moves nothing.
     const settle = (xs, cx) => {
       // Settling is the person's call: Claude Code, Pi and Codex are freed at once, no countdown.
-      for (const a of xs) { this.setSettled(a.address, `${Date.now()}:${term.get(a.address)?.turn ?? 0}`, cx); this.retire(a, cx); }
+      const entries = xs.map((a) => {
+        this.setSettled(a.address, `${Date.now()}:${term.get(a.address)?.turn ?? 0}`, cx);
+        return this.retire(a, cx);
+      });
+      this.recordUndo(entries, cx);
       const cards = [...pinned, ...out, ...busyRows], i = cards.findIndex((a) => a.focused);
       if (i < 0 || !xs.includes(cards[i])) return false;
       const next = [...cards.slice(i + 1), ...cards.slice(0, i)].find((a) => !xs.includes(a));
@@ -837,7 +1044,87 @@ export default class Focus extends View {
       else if (!busy(a) && !pins.includes(a.address)) settle([a], cx);
     };
     // The snooze menu, for a card's Snooze button and the snooze key.
-    const openSnooze = (a) => openOverlay({ mod: "panda-focus", kind: "popup", at: "pointer", width: 220, height: 42 + 31 * snoozes(Date.now()).length, props: { snooze: a.address } });
+    const openSnooze = (a) => { this.clearUndo(); this.showSnooze(a.address); };
+    const canSettle = (a) => !a.pinned && !busy(a) && !settledAt(a);
+    const visit = (a, cx) => {
+      this.clearUndo();
+      if (unreadAt(a) != null) this.setLabel(UNREAD, a.address, "", cx);
+      run("agent.focus", { terminal: a.address });
+    };
+    const menu = (a) => (_e, cx) => {
+      cx.stop_propagation();
+      openOverlay({ mod: "panda-focus", kind: "popup", width: 204, height: 192, props: { cardMenu: {
+        address: a.address, pane: a.pane, pinned: Boolean(a.pinned),
+        snooze: !a.pinned && !settledAt(a) && state(a) !== "blocked", settle: canSettle(a), unread: canUnread(a),
+      } } });
+    };
+    const chosen = every.find((a) => a.address === action?.address);
+    if (chosen && action.kind === "settle" && canSettle(chosen)) cx.spawn(async (cx) => { settle([chosen], cx); cx.notify(); });
+    if (chosen && action.kind === "unread" && canUnread(chosen)) {
+      this.setLabel(UNREAD, chosen.address, String(term.get(chosen.address).turn), cx);
+    }
+
+    const closed = shared(CLOSED) ?? [];
+    const spaceNow = sp.find((s) => s.active), tabNow = spaceNow?.tabs.find((c) => c.active)?.id;
+    const current = focused();
+    const doomed = put.filter((a) => a.pane && !a.focused && (!tabNow || a.tab !== tabNow) && !busy(a));
+    const leftover = [], shells = [], programs = [];
+    for (const p of ps) {
+      const k = term.get(p.terminal), info = this.foreground.get(p.terminal), front = info?.foreground;
+      if (k?.state !== "live" || k.status || k.program?.agent || listed.has(k.address) || this.closing.has(k.address)) continue;
+      const item = { key: k.address, pane: p.pane, title: title(p), foreground: front && { pid: front.pid, name: front.name } };
+      const inView = p.pane === current?.pane || k.address === current?.terminal;
+      if (k.labels?.settled && !k.address.includes("/") && !inView && (!tabNow || p.tab !== tabNow) && (!front || SHELL.test(front.name))) leftover.push(item);
+      else if (info?.state === "live" && !info.status && front?.name) {
+        if (SHELL.test(front.name)) {
+          if (!inView && !k.labels?.resume) shells.push(item);
+        } else if (!info.agent && !["claude", "pi", "codex", "copilot"].includes(front.name)) {
+          programs.push({ ...item, title: `${item.title} · ${front.name}` });
+        }
+      }
+    }
+    const groups = [
+      { kind: "settled", label: "Settled agents", items: [...doomed.map((a) => ({ key: a.address, title: title(a) })), ...leftover,
+        ...closed.map((r) => ({ key: r.key, title: r.title }))] },
+      { kind: "shells", label: "Idle shells", items: shells },
+      { kind: "programs", label: "Programs left running", items: programs },
+    ];
+    const clearable = groups.reduce((n, g) => n + g.items.length, 0);
+    this.cleanupKey = () => {
+      openOverlay({ mod: "panda-focus", kind: "popup", width: 310, height: Math.min(360, 132 + 30 * clearable), props: { cleanup: groups } });
+    };
+    if (action?.kind === "cleanup") {
+      const picked = new Set(action.keys);
+      if (action.group === "settled") {
+        const forgotten = closed.filter((r) => picked.has(r.key));
+        if (forgotten.length) setShared(CLOSED, closed.filter((r) => !picked.has(r.key)));
+        const entries = forgotten.map((row) => ({ row }));
+        const retiring = doomed.filter((a) => picked.has(a.address));
+        for (const a of retiring.filter(closable)) entries.push(this.retire(a, cx, false));
+        this.recordUndo(entries, cx);
+        cx.spawn(async () => {
+          for (const a of retiring.filter((a) => !closable(a))) await this.closePane(a.pane);
+          for (const { key, pane } of leftover) if (picked.has(key)) {
+            const info = await this.inspect(key);
+            if (info?.state === "live" && !info.status && SHELL.test(info.foreground?.name ?? "")) await this.closePane(pane);
+          }
+        });
+      } else {
+        this.clearUndo();
+        const group = groups.find((g) => g.kind === action.group);
+        const item = group?.items.find((x) => picked.has(x.key));
+        if (item && item.foreground?.pid === action.foreground?.pid && item.foreground?.name === action.foreground?.name) {
+          cx.spawn(async () => {
+            const { key, pane, foreground } = item, info = await this.inspect(key);
+            if (info?.state !== "live" || info.status || info.foreground?.pid !== foreground.pid || info.foreground?.name !== foreground.name) return;
+            if (group.kind === "programs") {
+              const stopped = await hc(["keys", key, "ctrl+c"]).catch(() => null);
+              if (stopped?.code !== 0) notify({ title: "Couldn't stop the program", level: "error" });
+            } else if (focused()?.pane !== pane && focused()?.terminal !== key) await this.closePane(pane);
+          });
+        }
+      }
+    }
     // The snooze key: the agent in view, as its card's Snooze (not while it needs the person, nor pinned or settled);
     // on an agent already snoozed it wakes it, as the settle key unsettles.
     this.snoozeKey = (cx) => {
@@ -853,16 +1140,24 @@ export default class Focus extends View {
       const a = every.find((a) => a.focused);
       if (a && snoozedAt(a)) unsettle(a, cx, true, "snoozed");
     };
+    // Walking and searching both use the drawn section order, including agents on folded shelves.
+    const rail = [...pinned, ...out, ...work, ...nap, ...put];
+    this.walk = (step, cx) => {
+      if (!rail.length) return;
+      const current = rail.findIndex((a) => a.focused);
+      const at = current < 0 ? (step > 0 ? 0 : rail.length - 1) : (current + step + rail.length) % rail.length;
+      visit(rail[at], cx);
+    };
     // The next-needs key: the next agent in rail order after the one in view (wrapping) that is stuck or has a task
     // waiting on the person. An orchestrator with such a task also opens it in the Agents panel (shared "fleet.open").
-    this.needsKey = () => {
+    this.needsKey = (cx) => {
       const rail = [...pinned, ...out, ...work, ...nap, ...put], at = rail.findIndex((a) => a.focused);
       const next = [...rail.slice(at + 1), ...rail.slice(0, at + 1)].find((a) => state(a) === "blocked" || (sumOf(a)?.you ?? 0) > 0);
       if (!next) {
         notify({ title: "Nothing needs you", level: "info" });
         return;
       }
-      run("agent.focus", { terminal: next.address });
+      visit(next, cx);
       const asked = sumOf(next);
       if (asked?.you > 0 && asked.youBead) {
         setShared("fleet.open", { orch: next.address, epic: asked.epic, bead: asked.youBead, at: Date.now() });
@@ -874,15 +1169,15 @@ export default class Focus extends View {
     // The rail (the sidebar under 160px): one 28px row per agent in the list's order, its groups (Pinned, Active,
     // Working as its shelf folds, Settled) told apart by 12px of space alone, Working and Settled at the bottom as
     // the wide list's shelves are. An agent is its space's avatar as a
-    // circle, and the ring around it is its state: working turns over a faint track, needing the person pulses and
-    // keeps a steady dot (so it doesn't hang on color), done holds still, idle has none. Settled is one outlined
+    // circle, and the ring around it is its state: working is dashed, needing the person has a steady dot,
+    // done is outlined, idle has none. Settled is one outlined
     // check that unfolds the sidebar with its shelf open. No drag, hover buttons, glows or sub-agents here.
     if (narrow()) {
       this.ticking = false;
       const ring = (a) => {
         const st = state(a), round = (el) => el.absolute().top(0).left(0).size(24).rounded_full();
-        return st === "working" ? [svg("mods/panda-focus/ring-working.svg").absolute().top(0).left(0).size(24).text_color(t.working).spin(1400)]
-          : st === "blocked" ? [round(div()).border(2).border_color(t.blocked).loop("opacity", { from: 1, to: 0.5, period: 1600 }),
+        return st === "working" ? [svg("mods/panda-focus/ring-working.svg").absolute().top(0).left(0).size(24).text_color(t.working)]
+          : st === "blocked" ? [round(div()).border(2).border_color(t.blocked),
             // At 45° on the ring, 6px of red in a 1px ring of the rail's color.
             div().absolute().top(0).left(16).size(8).rounded_full().border(1).border_color(t.chrome).bg(t.blocked)]
           : st === "done" ? [round(div()).border(1.5).border_color(t.done)]
@@ -900,10 +1195,10 @@ export default class Focus extends View {
         .when(a.focused, (el) => el.bg(t.raised)).when(!a.focused, (el) => el.hover((s) => s.bg(t.hover)))
         .role("button").accessibility_label(title(a)).tooltip(said(a))
         // agent.focus, as a card's click.
-        .on_click(() => run("agent.focus", { terminal: a.address }))
+        .on_click((_e, cx) => visit(a, cx)).on_mouse_down("right", menu(a))
         .child(h_flex().relative().size(24).flex_none().items_center().justify_center()
           .child(avatar(a.space, a.space_name, 18).rounded_full()).children(ring(a)));
-      const shelved = put.length + (shared(CLOSED) ?? []).length;
+      const shelved = put.length + closed.length;
       // Snoozed and Settled are one outlined tile each that unfolds the sidebar with that shelf open.
       const shelfTile = (id, word, count, xs, glyph, unfold) => {
         const inView = xs.some((a) => a.focused);
@@ -922,7 +1217,7 @@ export default class Focus extends View {
         this.napOpen = true;
         localStorage.setItem("snoozed-open", "true");
       });
-      const putTile = shelved > 0 && shelfTile("settled", "settled", shelved, put, "mods/workspace-chrome/check.svg", () => {
+      const putTile = (shelved > 0 || clearable > 0) && shelfTile("settled", "settled", shelved, put, "mods/workspace-chrome/check.svg", () => {
         this.open = true;
         this.limit = FIRST;
         localStorage.setItem("open", "true");
@@ -1029,7 +1324,7 @@ export default class Focus extends View {
       .on_mouse_move((_e, cx) => aim({ section }, cx))
       .child(text);
     // Picked up anywhere on a row that can move (not Working or Snoozed, not one whose Settle is still on its way).
-    const row = (el, a) => el
+    const row = (el, a) => el.on_mouse_down("right", menu(a))
       .on_mouse_down("left", (e) => {
         if (["working", "snoozed"].includes(sectionOf(a)) || this.pending.settled[a.address] !== undefined) return;
         this.drag = { from: a.address, at: e.position, grab: e.local_position?.y ?? 0, height: e.bounds?.height ?? 0, moved: false, target: null };
@@ -1041,9 +1336,8 @@ export default class Focus extends View {
       });
     // A drag's or sweep's release doesn't also click the row or button it ends on.
     const justDropped = () => this.drag?.moved || this.sweep?.moved || Date.now() - (this.dropped ?? 0) < 250;
-    const open = (a) => () => {
-      if (justDropped()) return;
-      run("agent.focus", { terminal: a.address });
+    const open = (a) => (_e, cx) => {
+      if (!justDropped()) visit(a, cx);
     };
     // Says whether it moved on to another agent.
     const drop = (cx) => {
@@ -1148,7 +1442,7 @@ export default class Focus extends View {
           .child(svg("mods/workspace-chrome/check.svg").size(12).flex_none().text_color(lit(id, t.muted)))
           .child("Settle")
         : running(a)
-          ? pill(t.working, svg("mods/workspace-chrome/spinner.svg").size(16).flex_none().text_color(t.working).spin(900),
+          ? pill(t.working, svg("mods/panda-focus/ring-working.svg").size(16).flex_none().text_color(t.working),
             agentWord("working"), started(a) > 0 && started(a) < Infinity ? took(started(a), now) : null)
             // Waiting on sub-agents with a reply not yet seen: a dot, so the reply isn't lost while it stays here.
             .when(a.status === "done", (el) => el.child(div().id(`reply-${a.address}`).size(6).flex_none().rounded_full().bg(t.done).tooltip("Reply not yet seen")))
@@ -1253,7 +1547,7 @@ export default class Focus extends View {
       const on = a.focused, over = !dragging && this.hovered === a.address, bright = on || over, id = `wake-${a.address}`;
       const pic = icon(a.program, 14, t.dim), z = snoozedAt(a);
       return h_flex().id(`nap-${a.address}`).h(30).px(10).gap(8).flex_none().items_center().rounded(8)
-        .role("button").accessibility_label(title(a)).cursor_pointer().on_hover(hover(a)).on_click(open(a))
+        .role("button").accessibility_label(title(a)).cursor_pointer().on_hover(hover(a)).on_click(open(a)).on_mouse_down("right", menu(a))
         .when(on, (el) => el.bg(t.selected)).when(!on && !dragging, (el) => el.hover((s) => s.bg(t.hover)))
         .child(h_flex().size(16).flex_none().items_center().justify_center().opacity(bright ? 1 : 0.5).when(Boolean(pic), (el) => el.child(pic)))
         .child(div().flex_1().min_w(0).truncate().text_color(bright ? t.foreground : t.muted).child(title(a)))
@@ -1272,33 +1566,20 @@ export default class Focus extends View {
     };
 
     // A closed settled agent: the slim row's look; a click resumes it where it was, hovered its time becomes forget.
-    const closed = shared(CLOSED) ?? [];
-    const forget = (r) => setShared(CLOSED, (shared(CLOSED) ?? []).filter((x) => x.key !== r.key));
-    const resume = (r, cx) => cx.spawn(async () => {
-      const there = r.cwd && (await exec("test", ["-d", r.cwd]).catch(() => ({ code: 1 }))).code === 0;
-      if (!there) {
-        notify({ title: "Can't resume", body: `${r.title}: its folder is gone (${r.cwd ?? "unknown"}).`, level: "error" });
-        return;
-      }
-      forget(r);
-      // Pi resumes only in its own folder; the space may be gone since.
-      if (spaces().some((s) => s.id === r.space)) run("tab.new", { space: r.space, folder: r.cwd, argv: r.argv });
-      else run("space.new", { folder: r.cwd, argv: r.argv });
-    });
     const closedRow = (r) => {
       const over = !dragging && this.hovered === r.key, id = `forget-${r.key}`;
       return h_flex().id(`closed-${r.key}`).h(30).px(10).gap(8).flex_none().items_center().rounded(8)
         .role("button").accessibility_label(`Resume ${r.title}`).cursor_pointer()
         .when(!dragging, (el) => el.hover((s) => s.bg(t.hover)))
         .on_hover(hover({ address: r.key }))
-        .on_click((_e, cx) => { if (!justDropped()) resume(r, cx); })
+        .on_click((_e, cx) => { if (!justDropped()) { this.clearUndo(); this.resume(r, cx); } })
         .child(h_flex().size(16).flex_none().items_center().justify_center().opacity(over ? 1 : 0.5)
           .when(Boolean(r.program?.icon), (el) => el.child(icon(r.program, 14, t.dim))))
         .child(div().flex_1().min_w(0).truncate().text_color(over ? t.foreground : t.muted).child(r.title))
         .child(over
           ? h_flex().id(id).size(24).flex_none().items_center().justify_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
             .on_hover(glow(id)).role("button").accessibility_label("Forget").tooltip("Forget")
-            .on_click((_e, cx) => { cx.stop_propagation(); this.hovered = null; forget(r); cx.notify(); })
+            .on_click((_e, cx) => { cx.stop_propagation(); this.hovered = null; this.clearUndo(); this.forget(r); cx.notify(); })
             .child(svg("mods/workspace-chrome/x.svg").size(14).flex_none().text_color(lit(id, t.muted)))
           : h_flex().flex_none().gap(4).items_center().text_size(12).text_color(t.muted)
             .child(svg("mods/panda-focus/moon.svg").size(12).flex_none().text_color(t.dim)).child(ago(r.at, now)));
@@ -1344,54 +1625,11 @@ export default class Focus extends View {
           localStorage.setItem("snoozed-open", String(this.napOpen));
         }).on_mouse_move((_e, cx) => aim(null, cx)))
         .children(napRows.map(napRow)));
-    // Clear closes settled agents' panes; Herdr then closes emptied tabs. The one in view stays.
-    const spaceNow = sp.find((s) => s.active), tabNow = spaceNow?.tabs.find((c) => c.active)?.id;
-    const doomed = put.filter((a) => a.pane && !a.focused && a.tab !== tabNow);
-    // With nothing to clear the button goes, and a gone element hears no pointer-leave: drop its ask and hover.
-    if (doomed.length === 0) {
-      this.clearing = false;
-      if (this.hot === "settled-clear") this.hot = null;
-    }
-    // The ask ends a moment after the pointer leaves the button, or after 3s if the pointer never came (keyboard).
-    const unask = (ms, cx) => {
-      this.unask?.cancel();
-      this.unask = ms > 0 ? cx.timer.after(ms, (cx) => { this.clearing = false; cx.notify(); }) : null;
-    };
-    const clear = (cx) => {
-      if (!this.clearing) {
-        this.clearing = true;
-        unask(this.hot === "settled-clear" ? 0 : 3000, cx);
-        return;
-      }
-      this.clearing = false;
-      unask(0, cx);
-      const gone = new Set(doomed.map((a) => a.pane));
-      for (const id of new Set(doomed.map((a) => a.space))) {
-        const s = sp.find((s) => s.id === id), tabs = s?.tabs.map((c) => c.id) ?? [];
-        const mine = ps.filter((p) => tabs.includes(p.tab));
-        // Claude Code, Pi and Codex skip the countdown but keep their resume command; anything else just closes.
-        const close = (cx) => { for (const a of doomed.filter((a) => a.space === id)) closable(a) ? this.retire(a, cx) : run("pane.close", { pane: a.pane }); };
-        // The space stays: pane.close refuses its last pane, so a space left empty gets a fresh shell tab first,
-        // where its terminals are now: an unnamed space is named after that, and s.folder is only where it began.
-        if (mine.every((p) => gone.has(p.pane))) cx.spawn(async (cx) => { if (await this.keepSpace(s, mine.find((p) => p.cwd)?.cwd || s.folder)) close(cx); });
-        else close(cx);
-      }
-    };
-    const clearButton = doomed.length > 0 && h_flex().id("settled-clear").h(24).px(6).flex_none().items_center().rounded(5)
-      .cursor_pointer().hover((s) => s.bg(t.hover))
-      .text_color(this.clearing ? t.blocked : lit("settled-clear", t.muted)).on_hover((on, cx) => {
-        if (this.clearing) unask(on ? 0 : 400, cx);
-        glow("settled-clear")(on, cx);
-      })
-      .role("button").accessibility_label(this.clearing ? `Close ${doomed.length} settled agents` : "Clear settled agents")
-      .on_click((e, cx) => {
-        cx.stop_propagation();
-        // A double-click only asks: the second click of it never answers.
-        if (this.clearing && e.click_count > 1) return;
-        clear(cx);
-        cx.notify();
-      })
-      .child(this.clearing ? `Clear ${doomed.length}?` : "Clear");
+    const clearButton = clearable > 0 && h_flex().id("settled-cleanup").h(24).px(6).flex_none().items_center().rounded(5)
+      .cursor_pointer().hover((s) => s.bg(t.hover)).text_color(t.muted)
+      .role("button").accessibility_label("Clean up").tooltip(window()?.platform === "macos" ? "Clean up  ⌘⇧R" : "Clean up  Ctrl+Shift+R")
+      .on_click((_e, cx) => { cx.stop_propagation(); this.cleanupKey(); })
+      .child(`Clean up ${clearable} ⌄`);
     const tail = v_flex().id("settled").flex_none()
       .child(shelf("settled-header", "Settled", put.length + closed.length, this.open, () => {
         this.open = !this.open;
@@ -1418,9 +1656,39 @@ export default class Focus extends View {
         .child(`Show ${Math.min(MORE, put.length - this.limit)} more`))))
       .child(Scrollbar.vertical("settled-rows").absolute().inset_0()));
 
-    // The shipped agents list's header in place of T3's search, filter, new space and new agent row.
-    const top = h_flex().id("focus-top").px(16).h(HEAD).pt(14).pb(5).flex_none().items_center()
-      .child(div().text_size(12).font_medium().text_color(t.muted).child("Agents"));
+    // A query temporarily unfolds the matching rows without changing anyone's shelf preferences.
+    const results = [
+      ...rail.filter((a) => matches(title(a))).map((a) => ({
+        key: a.address, draw: () => settledAt(a) && !a.pinned ? slim(a) : snoozedAt(a) && !a.pinned ? napRow(a) : card(a),
+        open: (cx) => visit(a, cx),
+      })),
+      ...closed.filter((r) => matches(r.title)).map((r) => ({ key: r.key, draw: () => closedRow(r), open: (cx) => {
+        this.clearUndo();
+        this.resume(r, cx);
+      } })),
+    ];
+    this.searchAt = Math.min(this.searchAt, Math.max(0, results.length - 1));
+    this.submitSearch = (cx) => results[this.searchAt]?.open(cx);
+    if (this.searchAfterExpand) {
+      this.searchAfterExpand = false;
+      cx.timer.after(0, () => this.search.focus());
+    }
+    const top = h_flex().id("focus-top").mx(8).my(5).h(HEAD - 10).px(8).gap(6).flex_none().items_center()
+      .track_focus(this.searchKeys).rounded(6).border(1).border_color(t.border).bg(t.input)
+      .on_key_down((e, cx) => {
+        if (e.keystroke === "escape") {
+          this.search.set_value("");
+          this.searchAt = 0;
+          this.search.blur();
+        } else if ((e.keystroke === "up" || e.keystroke === "down") && results.length) {
+          this.searchAt = (this.searchAt + (e.keystroke === "up" ? -1 : 1) + results.length) % results.length;
+          this.searchScroll.scroll_to_item(this.searchAt);
+        } else return;
+        cx.stop_propagation();
+        cx.notify();
+      })
+      .child(Input.new(this.search).id("focus-search").flex_1().min_w(0).h_full().text_size(12).accessibility_label("Search agents"))
+      .child(div().text_size(11).text_color(t.muted).child(window()?.platform === "macos" ? "⌘P" : "Ctrl+Alt+P"));
 
     return v_flex().id("t3-focus-root").relative().size_full().min_h(0).bg(t.chrome).text_size(13)
       .on_size_change((size) => { this.height = size.height; this.width = size.width; })
@@ -1452,7 +1720,11 @@ export default class Focus extends View {
         cx.notify();
       })
       .child(top)
-      .child(v_flex().id("focus-list").flex_1().min_h(0).px(8).py(8).overflow_y_scroll()
+      .when(searching, (el) => el.child(v_flex().id("focus-search-results").flex_1().min_h(0).px(8).gap(2).overflow_y_scroll().track_scroll(this.searchScroll)
+        .children(results.map((r, i) => div().id(`result-${r.key}`).flex_none().rounded(8)
+          .when(this.searchAt === i, (row) => row.bg(t.raised)).child(r.draw())))
+        .when(results.length === 0, (box) => box.child(div().px(8).py(6).text_color(t.muted).child("No matching agents.")))))
+      .when(!searching, (box) => box.child(v_flex().id("focus-list").flex_1().min_h(0).px(8).py(8).overflow_y_scroll()
         .child(boundary("pinned", "Pinned", "pinned", pinTo(others(pinned)[0]?.address)))
         .child(gap("head-pinned"))
         .children(lane("pinned", pinned, (a) => card(a), 2))
@@ -1466,7 +1738,7 @@ export default class Focus extends View {
         // The free space above the shelves pushes them to the bottom; a drag over it lands in Active, as T3's
         // nearest-row drop does.
         .child(div().id("active-rest").flex_1().min_h(0).on_mouse_move((_e, cx) => aim({ section: "active" }, cx)))
-        .child(shelves.when(put.length > 0 || closed.length > 0 || (dragging && !busy(lifted)), (el) => el.child(tail))))
+        .child(shelves.when(clearable > 0 || put.length > 0 || (dragging && !busy(lifted)), (el) => el.child(tail)))))
       // The lifted row moves only up and down, inside the list and below the Pinned label (T3's clamps): the
       // header, the list's 8px top padding, the label's 24px.
       .when(Boolean(lifted) && d.y != null, (el) => el.child(div().id("drag-ghost").absolute().left(8).right(8)

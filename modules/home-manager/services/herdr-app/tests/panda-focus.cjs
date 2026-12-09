@@ -41,19 +41,28 @@ function fixture(props = {}, shared = {}) {
   const FakeDate = class extends RealDate { constructor(...a) { super(...(a.length ? a : [f.now])); } static now() { return f.now; } };
   const env = {
     View: class {}, div: element, image: element, svg: element, v_flex: element, h_flex: element,
-    Scrollbar: { vertical: element }, Date: FakeDate, checking: () => false,
+    Scrollbar: { vertical: element }, ScrollHandle: { new: () => ({ scroll_to_item() {} }) }, Date: FakeDate, checking: () => false,
+    Input: { new: element }, InputState: { new: () => {
+      let value = "";
+      const events = {};
+      return { value: () => value, set_value: (v) => { value = v; events.change?.({}, cx); },
+        on: (name, handler) => { events[name] = handler; },
+        focus: () => { f.searchFocused = true; events.focus({}, cx); }, blur: () => events.blur({}, cx),
+        submit: () => events.submit({}, cx) };
+    } },
     spaces: () => [{ id: "s1", tabs: [] }],
     localStorage: { getItem: (k) => f.data.get(k) ?? null, setItem: (k, v) => f.data.set(k, v) },
     agents: () => f.rows, terminals: () => f.terms, panes: () => f.panes, window: () => f.win,
-    focused: () => null, theme: () => ({}), settings: () => ({}), props: () => props, layout: () => ({}),
+    focused: () => f.focus ?? null, theme: () => ({}), settings: () => ({}), props: () => props, layout: () => ({}),
     shared: (k) => f.shared[k] ?? null, setShared: (k, v) => { f.shared[k] = v; }, setAgentOrder() {}, run: (...a) => f.calls.push(a), notify: (n) => f.notes.push(n),
     openOverlay: (o) => f.overlays.push(o), closeOverlay() {},
     beadsDir: async () => "/beads", loadSummaries: async (orchs, dir) => { f.asked = [orchs, dir]; if (f.failRead) throw new Error("locked"); return f.sessions ?? new Map(); },
     statusMs: async (a) => f.liveMs?.[a] ?? null, home: () => "/h", appHome: () => "/a",
-    exec: async () => ({ code: 1 }), readTextFile: async () => null, writeTextFile: async () => {},
-    nextCommand: () => new Promise(() => {}),
+    exec: async (command) => ({ code: command === "test" && f.hasFolder ? 0 : 1 }), readTextFile: async () => null, writeTextFile: async () => {},
+    nextCommand: () => new Promise((resolve) => { f.deliverCommand = resolve; }),
     hc: async (args) => {
       f.hc.push(args);
+      await f.onHc?.(args);
       if (args[0] === "get" && f.get?.[args[1]]) return { code: 0, stdout: JSON.stringify(f.get[args[1]]) };
       if (args[0] === "keys" && f.afterKeys) f.screen = f.afterKeys;
       return args[0] === "read" ? { code: 0, stdout: f.screen ?? "" } : { code: 0, stdout: "" };
@@ -64,8 +73,22 @@ function fixture(props = {}, shared = {}) {
     + strip(fs.readFileSync(path.join(dir, "main.js"), "utf8")).replace("export default class", "globalThis.Mod = class");
   f.env = env;
   vm.runInContext(src, vm.createContext(env));
+  f.chrome = () => {
+    env.updates = () => ({ app: {} });
+    const src = strip(fs.readFileSync(path.join(dir, "../panda-chrome/main.js"), "utf8")).replace("export default class", "return class");
+    const Chrome = vm.runInContext(`(() => { ${src} })()`, env);
+    return new Chrome();
+  };
   f.mod = new env.Mod(); f.mod.init({}, cx);
+  f.jobs.pop()?.(cx); // command loop parks at nextCommand(); it is not a drainable job
+  f.command = async (command) => { f.deliverCommand(command); await new Promise(setImmediate); };
   f.jobs.length = 0; // the start-up passes (installs, sessions) aren't under test
+  f.click = (tree, id) => find(tree, id).handlers.on_click({}, cx);
+  f.popup = () => {
+    const popup = fixture({ ...f.overlays.at(-1).props, overlay: "popup" }, f.shared);
+    popup.render();
+    return popup;
+  };
   f.add = (address, status = "idle", app = "claude-code") => {
     const row = { address, status, app, space: "s1", pane: `p-${address}`, program: {}, focused: false };
     f.rows.push(row);
@@ -96,6 +119,39 @@ test("settling again retires again; 'closing' only while it runs", async () => {
   assert.ok(f.mod.closing.has("A"), "the second settle exits it again");
   await f.land();
   assert.equal(keys(), before + 2);
+});
+
+const COPILOT = "copilot --resume=04bce0cf-eb35-4fc0-b272-dc318df6d423";
+
+test("settling Copilot exits it and keeps its resume line as a closed row", async () => {
+  const f = fixture(), a = f.add("A", "done", "copilot"); a.focused = true;
+  f.panes.push({ pane: "p-A", terminal: "A", tab: "tb1" });
+  f.env.spaces = () => [{ id: "s1", tabs: [{ id: "tb0", panes: 1 }, { id: "tb1", panes: 1 }] }];
+  f.afterKeys = `Resume     ${COPILOT}`;
+  f.render(); f.mod.settleKey(f.cx); await f.land();
+  assert.deepEqual(f.hc.filter((x) => x[0] === "keys").map((x) => x[2]), ["ctrl+c", "ctrl+c"]);
+  assert.equal(f.shared["panda-focus.closed"][0].argv.join(" "), COPILOT);
+  assert.ok(f.calls.some(([c, o]) => c === "pane.close" && o.pane === "p-A"));
+});
+
+test("Clean up > Close all empties the Settled shelf: agents freed without a row, closed rows forgotten, leftover shells closed", async () => {
+  const f = fixture({}, { "panda-focus.closed": [{ key: "old", title: "old", argv: ["pi"], at: 1 }] });
+  f.env.spaces = () => [{ id: "s1", active: true, tabs: [{ id: "now", active: true, panes: 1 }, { id: "tb1", panes: 1 }, { id: "tb2", panes: 1 }] }];
+  const a = f.add("A", "done", "copilot"); a.tab = "tb1"; f.terms[0].labels.settled = "500:0";
+  // A shell whose settled agent is gone: no agent row, only the label.
+  f.terms.push({ address: "S", state: "live", status: null, turn: 0, labels: { settled: "400:0" } });
+  f.panes.push({ pane: "p-A", terminal: "A", tab: "tb1" }, { pane: "p-S", terminal: "S", tab: "tb2" });
+  f.afterKeys = `Resume     ${COPILOT}`;
+  f.get = { S: { state: "live", foreground: { name: "zsh" } } };
+  f.render(); f.mod.open = true; f.render();
+  assert.ok(texts(find(f.tree, "settled-cleanup")).includes("Clean up 3 ⌄"));
+  f.click(f.tree, "settled-cleanup");
+  const menu = f.popup();
+  menu.click(menu.tree, "cleanup-settled"); menu.render();
+  menu.click(menu.tree, "cleanup-all"); f.render(); await f.land();
+  assert.deepEqual(f.shared["panda-focus.closed"], []);
+  const closed = f.calls.filter(([c]) => c === "pane.close").map(([, o]) => o.pane).sort();
+  assert.deepEqual(closed, ["p-A", "p-S"]);
 });
 
 test("a snoozed agent waits on the Snoozed shelf until its time", async () => {
@@ -358,6 +414,138 @@ test("wake brings the snoozed agent in view back", async () => {
   f.render(); f.mod.wakeKey(f.cx); await f.land();
   assert.deepEqual(Array.from(f.hc.find((x) => x[0] === "label" && x[2].startsWith("snoozed="))), ["label", "A", "snoozed="]);
   assert.deepEqual(JSON.parse(JSON.stringify(f.calls[0])), ["agent.focus", { terminal: "A" }]);
+});
+
+test("Undo batches settles, resumes an exited agent, and cancels an exit before its keys", async () => {
+  const f = fixture(), first = f.add("A", "done", "pi"), second = f.add("B", "done", "pi");
+  f.hasFolder = true;
+  f.terms[0].cwd = "/project";
+  f.panes.push({ pane: "p-A", terminal: "A", tab: "tb1" }, { pane: "p-B", terminal: "B", tab: "tb2" });
+  f.env.spaces = () => [{ id: "s1", tabs: [{ id: "tb1", panes: 1 }, { id: "tb2", panes: 1 }] }];
+  f.afterKeys = "Resume: pi --session first-session";
+  first.focused = true; f.render(); await f.command("settle"); await f.land();
+  assert.equal(f.shared["panda-focus.closed"].length, 1);
+  first.focused = false; second.focused = true; f.render(2000); await f.command("settle");
+  assert.equal(f.shared["panda-focus.undo"].n, 2);
+  assert.equal(f.shared["panda-focus.undo"].at, 2000);
+  await f.command("undo"); await f.land();
+  assert.equal(f.shared["panda-focus.undo"], null);
+  assert.equal(f.shared["panda-focus.closed"].length, 0);
+  assert.equal(f.terms[1].labels.settled, "");
+  assert.ok(!f.hc.some(([c, address]) => c === "keys" && address === "B"));
+  assert.equal(f.calls.filter(([c]) => c === "tab.new").length, 1);
+  assert.equal(f.calls.find(([c]) => c === "tab.new")[1].argv.join(" "), "pi --session first-session");
+});
+
+test("Undo notice is wide-only and its button sends the mod command", async () => {
+  const f = fixture(), a = f.add("A", "idle", "other"); a.focused = true;
+  const chrome = f.chrome();
+  f.render(); await f.command("settle");
+  assert.ok(texts(chrome.render()).includes("Settled 1,"));
+  f.click(chrome.render(), "settle-undo");
+  assert.equal(f.calls.at(-1)[0], "panda-focus.undo");
+  f.env.layout = () => ({ id: "sidebar", size: { px: 76 } });
+  assert.equal(find(chrome.render(), "settle-undo"), null);
+  f.render(); await f.command("undo"); await f.land();
+  assert.equal(f.terms[0].labels.settled, "");
+  f.render(); await f.command("settle");
+  f.now += 10000;
+  f.timers.filter(([ms]) => ms === 10000).at(-1)[1](f.cx);
+  assert.equal(f.shared["panda-focus.undo"], null);
+});
+
+test("Undo during exit waits for the resume line after the keys", async () => {
+  const f = fixture(), a = f.add("A", "done", "pi"); a.focused = true;
+  f.hasFolder = true; f.terms[0].cwd = "/project";
+  f.afterKeys = "Resume: pi --session late-session";
+  f.onHc = async ([c]) => {
+    if (c !== "keys") return;
+    await f.command("undo");
+    assert.ok(!f.calls.some(([name]) => name === "tab.new"));
+  };
+  f.render(); await f.command("settle"); await f.land();
+  assert.equal(f.calls.find(([c]) => c === "tab.new")[1].argv.join(" "), "pi --session late-session");
+  assert.equal(f.shared["panda-focus.closed"].length, 0);
+});
+
+test("next and prev walk pinned, active, working and shelved agents in order, wrapping", async () => {
+  const f = fixture();
+  f.add("z-pin").pinned = true;
+  f.add("b-active"); f.add("a-working", "working"); f.add("c-settled");
+  f.terms[3].labels.settled = "500:0";
+  const step = async (from, command, to) => {
+    for (const a of f.rows) a.focused = a.address === from;
+    f.render(); await f.command(command);
+    assert.equal(f.calls.at(-1)[0], "agent.focus");
+    assert.equal(f.calls.at(-1)[1].terminal, to);
+  };
+  await step("z-pin", "next", "b-active");
+  await step("b-active", "next", "a-working");
+  await step("c-settled", "next", "z-pin");
+  await step("z-pin", "prev", "c-settled");
+  await step("a-working", "prev", "b-active");
+});
+
+test("search filters cards and folded rows by name and submits the keyboard selection", async () => {
+  const f = fixture({}, { "panda-focus.closed": [{ key: "lost", title: "Alpha past", at: 10 }] });
+  f.add("a").pane_name = "Alpha current";
+  f.add("b").pane_name = "Beta";
+  f.add("c").pane_name = "Alpha settled";
+  f.terms[2].labels.settled = "500:0";
+  f.render(); await f.command("search"); assert.equal(f.searchFocused, true);
+  f.mod.search.set_value("ALpHa"); f.render();
+  assert.ok(find(f.tree, "card-a")); assert.ok(find(f.tree, "slim-c")); assert.ok(find(f.tree, "closed-lost"));
+  assert.equal(find(f.tree, "card-b"), null);
+  const key = (keystroke) => find(f.tree, "focus-top").handlers.on_key_down({ keystroke }, f.cx);
+  key("down"); f.mod.search.submit(); assert.equal(f.calls.at(-1)[1].terminal, "c");
+  key("escape"); f.render(); assert.ok(find(f.tree, "card-b"));
+  f.mod.search.set_value("missing"); f.render(); f.mod.search.submit();
+  assert.ok(texts(f.tree).includes("No matching agents."));
+  assert.equal(f.calls.length, 1);
+});
+
+test("Mark unread displays a finished idle turn as done until visited or active again", async () => {
+  const f = fixture(), a = f.add("A"); f.terms[0].turn = 2;
+  const mark = async () => {
+    f.render(); find(f.tree, "card-A").handlers["on_mouse_down:right"]({}, f.cx);
+    const menu = f.popup(); menu.click(menu.tree, "menu-unread"); f.render(); await f.land(); f.render();
+  };
+  await mark();
+  assert.equal(f.terms[0].labels["panda.unread"], "2");
+  assert.ok(texts(find(f.tree, "state-A")).includes("Done"));
+  f.click(f.tree, "card-A"); await f.land(); f.render();
+  assert.equal(f.terms[0].labels["panda.unread"], "");
+  assert.ok(!texts(find(f.tree, "state-A")).includes("Done"));
+  await mark();
+  a.status = "working"; f.render(); await f.land();
+  assert.equal(f.terms[0].labels["panda.unread"], "");
+});
+
+test("cleanup keeps the shelf visible for eligible shells and programs, and only stops on confirmation", async () => {
+  const f = fixture();
+  f.get = {};
+  f.env.spaces = () => [{ id: "s1", tabs: [{ id: "tab", panes: 5 }] }];
+  for (const [address, foreground, status] of [["idle", "-zsh"], ["here", "fish"], ["server", "node"], ["agent", "pi", "idle"], ["hidden"]]) {
+    f.terms.push({ address, state: "live", labels: {}, status });
+    f.panes.push({ pane: `p-${address}`, terminal: address, tab: "tab" });
+    f.get[address] = { state: "live", status, foreground: foreground && { name: foreground, pid: f.terms.length } };
+  }
+  f.focus = { pane: "p-here" };
+  await f.mod.scanCleanup(f.cx); f.render();
+  assert.ok(texts(find(f.tree, "settled-cleanup")).includes("Clean up 2 ⌄"));
+  await f.command("cleanup");
+  let menu = f.popup(); menu.click(menu.tree, "cleanup-programs"); menu.render();
+  assert.ok(find(menu.tree, "cleanup-item-server")); assert.equal(find(menu.tree, "cleanup-item-agent"), null);
+  menu.click(menu.tree, "cleanup-item-server"); menu.render();
+  assert.ok(texts(find(menu.tree, "cleanup-item-server")).includes("Confirm stop"));
+  assert.ok(!f.hc.some(([c]) => c === "keys"));
+  menu.click(menu.tree, "cleanup-item-server"); f.render(); await f.drain();
+  assert.deepEqual(Array.from(f.hc.find(([c]) => c === "keys")), ["keys", "server", "ctrl+c"]);
+  await f.command("cleanup"); menu = f.popup(); menu.click(menu.tree, "cleanup-shells"); menu.render();
+  assert.equal(find(menu.tree, "cleanup-item-here"), null);
+  assert.equal(find(menu.tree, "cleanup-item-hidden"), null);
+  menu.click(menu.tree, "cleanup-item-idle"); f.render(); await f.drain();
+  assert.equal(f.calls.find(([c]) => c === "pane.close")[1].pane, "p-idle");
 });
 
 test("the snooze menu closes through an imported closeOverlay", () => {

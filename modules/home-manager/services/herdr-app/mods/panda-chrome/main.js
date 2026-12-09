@@ -4,7 +4,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { theme, run, updates, layout } from "herdr";
+import { theme, run, updates, layout, shared, window } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -23,6 +23,7 @@ export default class SidebarFooter extends View {
     const t = theme();
     const ready = Boolean(updates().app.ready);
     const rail = narrow(), size = rail ? 28 : 32;
+    const undo = shared("panda-focus.undo");
     const button = (id, icon, label, action) => h_flex().id(id).relative().size(size).flex_none().items_center().justify_center().rounded(8)
       .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
       .role("button").accessibility_label(label).tooltip(label).on_click(action).child(svg(icon).size(16));
@@ -32,6 +33,11 @@ export default class SidebarFooter extends View {
       // An update waiting: a dot on the gear's corner.
       .child(button("settings", "mods/workspace-chrome/settings.svg", "Settings", () => run("app.settings"))
         .when(ready, el => el.child(div().absolute().top(4).right(4).size(6).rounded_full().bg(t.accent))))
-      .child(button("machine", "mods/panda-chrome/server.svg", "Add machine", () => run("mod.open", { name: "machine-add" })));
+      .child(button("machine", "mods/panda-chrome/server.svg", "Add machine", () => run("mod.open", { name: "machine-add" })))
+      .when(!rail && undo?.n > 0 && Date.now() - undo.at < 10000, (el) => el.child(h_flex().h(size).gap(4).items_center()
+        .text_size(12).text_color(t.muted).child(`Settled ${undo.n},`)
+        .child(div().id("settle-undo").cursor_pointer().role("button").accessibility_label("Undo settle")
+          .text_color(t.foreground).hover((s) => s.underline()).on_click(() => run("panda-focus.undo")).child("Undo"))
+        .child(div().whitespace_nowrap().text_size(11).child(window()?.platform === "macos" ? "⌘⇧Z" : "Ctrl+Shift+Z"))));
   }
 }
