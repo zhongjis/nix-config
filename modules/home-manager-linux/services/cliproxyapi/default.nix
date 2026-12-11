@@ -15,7 +15,7 @@
   authDir = "${stateDir}/auth";
   # One client key per agent, so usage records tell the agents apart.
   apiKeysDir = "${stateDir}/api-keys";
-  apiKeyClients = ["claude" "pi" "agy" "codex"];
+  apiKeyClients = ["claude" "pi" "codex"];
   configFile = "${stateDir}/config.yaml";
   managementKeyFile = config.sops.secrets.cliproxyapi_management_key.path;
   yamlQuote = value: "'${lib.replaceStrings ["'"] ["''"] value}'";
@@ -68,17 +68,7 @@
         '  session-affinity: true' \
         '  session-affinity-rebind-on: "quota"' \
         '  cooldown:' \
-        '    transient-error-cooldown-seconds: 30' \
-        'oauth-model-alias:' \
-        '  antigravity:'
-      # agy sends built-in Gemini 4 models without their effort suffix; match
-      # the effort agy shows for each (Neon High, Hydrogen and Carbon Medium).
-      for model in gemini-4-neon-high gemini-4-hydrogen-medium gemini-4-carbon-medium; do
-        ${pkgs.coreutils}/bin/printf '%s\n' \
-          "    - name: $model" \
-          "      alias: ''${model%-*}" \
-          '      fork: true'
-      done
+        '    transient-error-cooldown-seconds: 30'
     } > "$configTmp"
     ${pkgs.coreutils}/bin/chmod 600 "$configTmp"
     ${pkgs.coreutils}/bin/mv -f "$configTmp" "$configFile"

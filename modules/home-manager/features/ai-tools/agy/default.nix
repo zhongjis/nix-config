@@ -5,50 +5,10 @@
   pkgs,
   aiProfileHelpers,
   commonInstructions,
-  currentSystemName,
   ...
 }: let
   aiCfg = config.myHomeManager.ai-tools;
   llmAgentsPackages = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system};
-  cliproxyapiEnabled =
-    currentSystemName
-    == "framework-16"
-    && aiProfileHelpers.isPersonal
-    && lib.attrByPath ["myHomeManager" "services" "cliproxyapi" "enable"] false config;
-  # Route agy through the local CLIProxyAPI with its "enterprise model gateway"
-  # mode (Gemini wire format; plain http is allowed only for localhost). The
-  # key is generated at runtime, so the wrapper reads it on every start.
-  agyPackage = let
-    package = llmAgentsPackages.antigravity-cli;
-    # agy keeps at most 32 discovered gateway models and drops the rest, so pin
-    # the list. Bare Gemini 4 IDs show as agy's built-in models; CLIProxyAPI
-    # aliases them to an upstream effort variant.
-    gatewayModels = [
-      "gemini-4-neon"
-      "gemini-4-hydrogen"
-      "gemini-4-carbon"
-      "gpt-6.2-sol"
-      "gpt-6.2-astra"
-      "gpt-6.1-sol"
-      "claude-opus-5-5"
-      "claude-sonnet-5-5"
-      "claude-fable-5-2"
-    ];
-  in
-    if cliproxyapiEnabled
-    then
-      pkgs.symlinkJoin {
-        inherit (package) name meta;
-        paths = [package];
-        nativeBuildInputs = [pkgs.makeWrapper];
-        postBuild = ''
-          wrapProgram $out/bin/agy \
-            --set AGY_LLM_GATEWAY_URL http://127.0.0.1:8317 \
-            --set-default AGY_LLM_GATEWAY_MODELS ${lib.concatStringsSep "," gatewayModels} \
-            --run 'export AGY_LLM_GATEWAY_API_KEY="$(< ${config.xdg.stateHome}/cliproxyapi/api-keys/agy)"'
-        '';
-      }
-    else package;
 
   # Adapted from the block `codegraph install` writes into agent instruction files.
   codegraphContext = ''
@@ -70,7 +30,7 @@ in {
     # `managedSettings` (custom-home-manager-options/antigravity-cli) merges into it.
     programs.antigravity-cli = {
       enable = true;
-      package = agyPackage;
+      package = llmAgentsPackages.antigravity-cli;
       context.GEMINI = lib.mkMerge [
         (builtins.concatStringsSep "\n\n" (map builtins.readFile commonInstructions))
         (lib.mkAfter codegraphContext)

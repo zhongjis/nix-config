@@ -2,7 +2,7 @@
 
 ## CLIProxyAPI and CPA Usage Keeper
 
-Copy a CLIProxyAPI client API key (one per agent: `claude`, `pi`, `agy`, `codex`):
+Copy a CLIProxyAPI client API key (one per agent: `claude`, `pi`, `codex`):
 
 ```bash
 wl-copy < ~/.local/state/cliproxyapi/api-keys/claude
