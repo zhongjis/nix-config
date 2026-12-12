@@ -61,11 +61,6 @@
 
   cliproxyapiModels = [
     {
-      id = "gemini-4-argon-high";
-      reasoning = true;
-      input = ["text" "image"];
-    }
-    {
       id = "gemini-4-neon-xhigh";
       reasoning = true;
       input = ["text" "image"];
@@ -85,20 +80,6 @@
       maxTokens = 128000;
     }
     {
-      id = "gpt-5.6-terra";
-      reasoning = true;
-      input = ["text" "image"];
-      contextWindow = 272000;
-      maxTokens = 128000;
-    }
-    {
-      id = "gpt-6-astra";
-      reasoning = true;
-      input = ["text" "image"];
-      contextWindow = 272000;
-      maxTokens = 128000;
-    }
-    {
       id = "gpt-6-luna";
       reasoning = true;
       input = ["text" "image"];
@@ -106,30 +87,7 @@
       maxTokens = 128000;
     }
     {
-      id = "gpt-6-sol";
-      reasoning = true;
-      input = ["text" "image"];
-      contextWindow = 272000;
-      maxTokens = 128000;
-    }
-    {
       id = "gpt-6.1-terra";
-      reasoning = true;
-      thinkingLevelMap = {
-        off = "low";
-        minimal = "low";
-        low = "low";
-        medium = "medium";
-        high = "high";
-        xhigh = "xhigh";
-        max = "max";
-      };
-      input = ["text" "image"];
-      contextWindow = 500000;
-      maxTokens = 128000;
-    }
-    {
-      id = "gpt-6.1-sol";
       reasoning = true;
       thinkingLevelMap = {
         off = "low";
@@ -161,7 +119,7 @@
       maxTokens = 128000;
     }
     {
-      id = "gpt-6.2-astra";
+      id = "gpt-6.3-astra";
       reasoning = true;
       thinkingLevelMap = {
         off = "low";
