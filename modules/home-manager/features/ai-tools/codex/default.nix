@@ -88,6 +88,7 @@
     {
       approval_policy = "never";
       allow_login_shell = true;
+      features.code_mode = true;
       sandbox_mode = "workspace-write";
       tui.copy_on_select = "always";
 
