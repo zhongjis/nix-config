@@ -4,17 +4,10 @@
 
 ## Relationship to CodeGraph
 
-Use CodeGraph first for questions about indexed code structure: architecture,
-code flow, symbol lookup, callers/callees, impact radius, routes,
-components, and "how does X work?" questions.
+Use `read` for known files, `rg` for exact text, `fd` for file discovery, and `ast-grep` for syntax patterns.
+Use LSP for symbol-precise facts: definitions, references, hover/type info, implementations, and diagnostics.
 
-Use LSP for symbol-precise facts: definitions, references, hover/type info,
-implementations, and diagnostics.
-
-For known targets, use `read` for a known path and `rg` for exact text, literals, config, or docs.
-Use `fd` for paths/files and `ast-grep` for syntax-shaped patterns that regex cannot safely match.
-
-Use CodeGraph evidence for indexed architecture and code flow rather than reconstructing it with `rg` or `read`. Fall back to direct tools and LSP when CodeGraph is unavailable, files are generated or non-indexed, or graph evidence is incomplete.
+Use CodeGraph on demand to trace cross-file flow or impact. Check current source when graph results are stale, incomplete, or surprising. If LSP finds no references, check imports, aliases, and source before concluding there are none.
 
 ## POSIX fallbacks
 
