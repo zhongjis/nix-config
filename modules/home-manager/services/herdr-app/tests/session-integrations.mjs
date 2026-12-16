@@ -85,7 +85,7 @@ for (const role of ["orchestrator", "worker"]) for (const mode of ["path", "prof
       if (mode === "missing") assert.equal(result, undefined);
       else {
         assert.equal(result.message.content, "restored CLI context");
-        const command = role === "worker" ? "session context agent" : "session context orchestrator";
+        const command = role === "worker" ? "agent context" : "epic context";
         assert.deepEqual(readFileSync(join(f.root, "orch-calls"), "utf8").trim().split("\n"),
           [command, command]);
       }
@@ -95,7 +95,7 @@ for (const role of ["orchestrator", "worker"]) for (const mode of ["path", "prof
   });
 }
 
-const MISSING = (path) => `Orchestrator context script missing: ${path}. Run orch session status --live before acting.`;
+const MISSING = (path) => `Orchestrator context script missing: ${path}. Run orch epic status --live before acting.`;
 
 test("claude: compaction with a missing or non-executable script says so", () => {
   const f = fixture(false);

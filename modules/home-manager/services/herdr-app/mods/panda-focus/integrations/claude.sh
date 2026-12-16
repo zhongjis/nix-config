@@ -3,7 +3,7 @@
 # Claude Code SessionStart hook: labels this Claude's herdr-core terminal with the line that resumes its session
 # (`resume=claude --resume <id>`), so panda-focus can bring it back after a reboot. Runs again on /clear,
 # /resume and compaction. Does nothing outside herdr-core or for sub-agents.
-# After a compaction, `orch-context=orch:<role>` runs orch session context; a script path runs that script.
+# After a compaction, `orch-context=orch:<role>` runs `orch epic context` (orchestrator) or `orch agent context` (worker); a script path runs that script.
 # Its output comes back in context, since compaction summarizes the session's state away.
 
 input=$(cat)
@@ -44,13 +44,13 @@ if [ "$script" = orch:orchestrator ] || [ "$script" = orch:worker ]; then
     [ -f "$candidate" ] && [ -x "$candidate" ] && orch=$candidate
   done
   [ -n "$orch" ] || exit 0
-  role=${script#orch:}
-  if [ "$role" = worker ]; then role=agent; fi
-  context=$("$orch" session context "$role" 2>/dev/null) || exit 0
+  if [ "$script" = orch:worker ]; then context=$("$orch" agent context 2>/dev/null) || exit 0
+  else context=$("$orch" epic context 2>/dev/null) || exit 0
+  fi
 elif [ -f "$script" ] && [ -x "$script" ]; then
   context=$("$script" 2>/dev/null) || exit 0
 else
-  context="Orchestrator context script missing: $script. Run orch session status --live before acting."
+  context="Orchestrator context script missing: $script. Run orch epic status --live before acting."
 fi
 [ -n "$context" ] || exit 0
 printf '%s' "$context" | jq -Rs '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: .}}'

@@ -2,7 +2,7 @@
 // Labels this Pi's herdr-core terminal with the line that resumes its session (`resume=pi --session <id>`),
 // so panda-focus can bring it back after a reboot. Runs again on /new and /resume. Does nothing outside herdr-core.
 // It also labels the current model (`model=<provider>/<id>`), refreshed on every model switch.
-// After a compaction, `orch-context=orch:<role>` runs orch session context; a script path runs that script.
+// After a compaction, `orch-context=orch:<role>` runs `orch epic context` (orchestrator) or `orch agent context` (worker); a script path runs that script.
 // Its output comes back in context on the next turn, since compaction summarizes the session's state away.
 // A script that is missing or not executable is named instead.
 // @ts-nocheck
@@ -106,7 +106,7 @@ export default function (pi) {
         }
       });
       if (!orch) return;
-      const content = (await run(orch, ["session", "context", script === "orch:worker" ? "agent" : "orchestrator"], env)).trim();
+      const content = (await run(orch, script === "orch:worker" ? ["agent", "context"] : ["epic", "context"], env)).trim();
       if (content) return { message: { customType: "herdr-orchestrator-state", content, display: false } };
       return;
     }
@@ -120,7 +120,7 @@ export default function (pi) {
     }
     const content = runnable
       ? (await run(script, [], env)).trim()
-      : `Orchestrator context script missing: ${script}. Run orch session status --live before acting.`;
+      : `Orchestrator context script missing: ${script}. Run orch epic status --live before acting.`;
     if (content) return { message: { customType: "herdr-orchestrator-state", content, display: false } };
   });
 }
