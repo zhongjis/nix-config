@@ -106,7 +106,7 @@ export default function (pi) {
         }
       });
       if (!orch) return;
-      const content = (await run(orch, ["session", "context", script.slice(5)], env)).trim();
+      const content = (await run(orch, ["session", "context", script === "orch:worker" ? "agent" : "orchestrator"], env)).trim();
       if (content) return { message: { customType: "herdr-orchestrator-state", content, display: false } };
       return;
     }

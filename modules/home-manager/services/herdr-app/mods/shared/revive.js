@@ -12,7 +12,7 @@
 // with the terminal's env. A reviewer whose review bead closed, a worker no longer assigned, or a reviewer whose checkout
 // a worker is editing is refused there, and nothing starts. One whose bead, kind or session can't be read is refused.
 //
-// Workers labelled orch-context=orch:worker delegate replacement and launch checks to `orch agent <address> revive`.
+// Workers labelled orch-context=orch:worker delegate replacement and launch checks to `orch agent revive <address>`.
 // `orch` is resolved on PATH, then in the user's Nix profiles. Only legacy script labels use the path above.
 //
 // API
@@ -123,7 +123,7 @@ export async function revive(address, { hc, exec, parentLive }) {
       break;
     }
     if (!orch) return { ok: false, error: "orch not installed" };
-    const res = await exec(orch, ["agent", address, "revive"]).catch((e) => ({ code: 1, stdout: "", stderr: String(e) }));
+    const res = await exec(orch, ["agent", "revive", address]).catch((e) => ({ code: 1, stdout: "", stderr: String(e) }));
     if (res.code !== 0) return { ok: false, error: why(res, "orch revive").split("\n")[0] };
     let started;
     try { started = JSON.parse(res.stdout)?.address; } catch { return { ok: false, error: "orch revive gave no address." }; }

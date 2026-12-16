@@ -5,7 +5,7 @@
 // Run: nix shell nixpkgs#nodejs nixpkgs#jq --command node --test modules/home-manager/services/herdr-app/tests/session-integrations.mjs
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -59,11 +59,12 @@ for (const role of ["orchestrator", "worker"]) for (const mode of ["path", "prof
     const f = fixture(false);
     f.env.USER = "herdr-test-nobody";
     writeFileSync(join(f.root, "labels.json"), JSON.stringify({ labels: { "orch-context": `orch:${role}` } }));
-    // Keep hc and jq available while excluding any installed orch.
-    const jq = execFileSync("/bin/sh", ["-c", "command -v jq"]).toString().trim();
-    writeFileSync(join(f.root, "jq"), `#!/bin/sh\nexec "${jq}" "$@"\n`);
-    chmodSync(join(f.root, "jq"), 0o755);
-    f.env.PATH = `${f.root}:/usr/bin:/bin`;
+    // Keep hc and jq available while excluding any installed orch. Nix also supplies cat and sed through PATH.
+    for (const tool of ["jq", "cat", "sed"]) {
+      const path = execFileSync("/bin/sh", ["-c", 'command -v "$1"', "sh", tool]).toString().trim();
+      symlinkSync(path, join(f.root, tool));
+    }
+    f.env.PATH = `${f.root}:/bin`;
     if (mode !== "missing") {
       const bin = mode === "profile" ? join(f.root, ".nix-profile/bin") : f.root;
       mkdirSync(bin, { recursive: true });
@@ -84,8 +85,9 @@ for (const role of ["orchestrator", "worker"]) for (const mode of ["path", "prof
       if (mode === "missing") assert.equal(result, undefined);
       else {
         assert.equal(result.message.content, "restored CLI context");
+        const command = role === "worker" ? "session context agent" : "session context orchestrator";
         assert.deepEqual(readFileSync(join(f.root, "orch-calls"), "utf8").trim().split("\n"),
-          [`session context ${role}`, `session context ${role}`]);
+          [command, command]);
       }
     } finally {
       process.env = saved;

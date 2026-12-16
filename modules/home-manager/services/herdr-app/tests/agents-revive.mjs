@@ -81,6 +81,7 @@ assert.equal(plan(null).error, "The terminal is gone.");
 // The launch check: passes by default; `refuse` makes it fail as start-worker.sh does.
 const checks = [];
 const exec = (refuse) => async (cmd, args) => {
+  if (cmd === "test") return { code: 0 };
   checks.push([cmd, args]);
   return refuse ? { code: 3, stdout: "", stderr: `${refuse}\n` } : { code: 0, stdout: "", stderr: "" };
 };
@@ -155,16 +156,17 @@ for (const mode of ["path", "profile", "missing", "refuse", "bad-json"]) {
   mkdirSync(bin, { recursive: true });
   if (mode !== "missing") {
     writeFileSync(join(bin, "orch"), `#!/bin/sh
-[ "$*" = 'agent t7 revive' ] || exit 9
+[ "$*" = 'agent revive t7' ] || exit 9
 ${mode === "refuse" ? 'printf "review closed\\nmore details\\n" >&2; exit 3' : mode === "bad-json" ? 'echo broken' : 'echo \'{"address":"t-new"}\''}
 `);
     chmodSync(join(bin, "orch"), 0o755);
   }
   const exec = (cmd, args) => {
-    if (cmd === join(bin, "orch")) assert.deepEqual(args, ["agent", "t7", "revive"]);
+    if (cmd === join(bin, "orch")) assert.deepEqual(args, ["agent", "revive", "t7"]);
     else assert.ok(cmd === "/usr/bin/env" || cmd === "test", `unexpected program: ${cmd}`);
-    // The fixture PATH contains only orch; supply the host's test executable for filesystem probes.
-    return new Promise((resolve) => execFile(cmd === "test" ? "/bin/test" : cmd, args, {
+    // The fixture PATH contains only orch; supply the host shell’s test builtin for filesystem probes.
+    if (cmd === "test") args = ["-c", 'test "$@"', "sh", ...args];
+    return new Promise((resolve) => execFile(cmd === "test" ? "/bin/sh" : cmd, args, {
       env: { HOME: root, USER: "herdr-test-nobody", PATH: root },
     }, (error, stdout, stderr) => resolve({ code: error ? 1 : 0, stdout, stderr })));
   };

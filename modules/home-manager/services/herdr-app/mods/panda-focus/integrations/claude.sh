@@ -44,7 +44,9 @@ if [ "$script" = orch:orchestrator ] || [ "$script" = orch:worker ]; then
     [ -f "$candidate" ] && [ -x "$candidate" ] && orch=$candidate
   done
   [ -n "$orch" ] || exit 0
-  context=$("$orch" session context "${script#orch:}" 2>/dev/null) || exit 0
+  role=${script#orch:}
+  if [ "$role" = worker ]; then role=agent; fi
+  context=$("$orch" session context "$role" 2>/dev/null) || exit 0
 elif [ -f "$script" ] && [ -x "$script" ]; then
   context=$("$script" 2>/dev/null) || exit 0
 else
