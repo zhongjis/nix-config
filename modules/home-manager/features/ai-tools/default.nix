@@ -18,6 +18,7 @@ in {
     customModules.icm
     customModules.oh-my-pi
     customModules.pi
+    customModules.plannotator
     customModules.rtk
     ./profile-option.nix
     ./common

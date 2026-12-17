@@ -34,6 +34,7 @@ in {
       };
       context = copilotContext;
       enableMcpIntegration = true;
+      plannotator.enable = true;
       skills = selectedSkills;
       # Keep ~/.copilot/config.json mutable so Copilot can persist runtime state (e.g. trusted_folders).
       settings = {};

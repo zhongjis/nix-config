@@ -30,11 +30,6 @@ in {
         "git:github.com/nicobailon/pi-intercom@v0.19.0"
         "git:github.com/championswimmer/pi-context-usage@v2.1.1"
         "git:github.com/championswimmer/pi-cache-graph@v1.2.2"
-        {
-          source = "git:github.com/backnotprop/plannotator@v0.29.29";
-          extensions = ["apps/pi-extension"];
-          skills = ["apps/pi-extension/skills"];
-        }
       ]
       (lib.mkIf aiProfileHelpers.isWork [
         # "git:github.com/aliou/pi-guardrails@v0.15.0"

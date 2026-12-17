@@ -134,6 +134,7 @@ in {
         '';
       };
       icm.enable = true;
+      plannotator.enable = true;
       rtk.enable = true;
       context = codexContext;
       rules = {};

@@ -41,6 +41,7 @@ in {
       };
       enableMcpIntegration = true;
       icm.enable = true;
+      plannotator.enable = true;
       managedSettings = {
         "$schema" = "https://antigravity.google/schemas/v1/settings.json";
         # Runs tools without prompts or terminal sandboxing (YOLO mode, matching
