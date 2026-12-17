@@ -9,7 +9,7 @@ Profile-based, tool-agnostic configuration for Antigravity CLI (agy), Codex, Ope
 - **`personal` defaults:** `agy`, `claude-code`, `codex`, `pi`
 - **Opt-in (default `false` on all profiles):** `factory`, `omp`, `opencode`
 
-Verify toggle isolation without activation: `nix eval --impure --raw --expr '(import ./tests/ai-tools.nix).drvPath'`.
+Verify toggle isolation without activation: `nix build --no-link .#checks.x86_64-linux.ai-tools`.
 
 ## PROFILE SYSTEM
 
@@ -40,7 +40,7 @@ Run from the repo root:
 
 - Configure agy through upstream `programs.antigravity-cli`. Rules go to `~/.gemini/GEMINI.md`, skills to `~/.gemini/antigravity-cli/skills/`, and MCP servers to `~/.gemini/config/mcp_config.json`.
 - Leave `programs.antigravity-cli.settings` unset; agy rewrites `~/.gemini/antigravity-cli/settings.json` on every start. Set `programs.antigravity-cli.managedSettings` instead ([module](../../../../custom-home-manager-options/antigravity-cli/default.nix)): activation merges it into the live file, managed keys win, permission lists are unioned. Never write `~/.gemini/settings.json`; it belongs to the legacy Gemini CLI.
-- Verify the merge: `nix build --no-link -f tests/antigravity-cli.nix`.
+- Verify the merge: `nix build --no-link .#checks.x86_64-linux.antigravity-cli`.
 - agy's terminal sandbox mounts only an FHS allowlist plus allowed read paths. On NixOS keep `read_file(/nix/store)` and `read_file(/run/current-system)` in `permissions.allow`, or every sandboxed command fails with `connecting to sandbox server: ... connection reset by peer`.
 - Use absolute paths in permission rules. A relative rule such as `read_file(.env)` makes every sandboxed command fail with `non-absolute file path`. The merge only adds rules, so delete a removed rule from the live file by hand.
 - `programs.antigravity-cli.icm.enable` (ICM module) wires ICM MCP, rules, and skills. Codegraph rules and MCP are set in `agy/default.nix`.

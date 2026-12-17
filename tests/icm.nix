@@ -1,8 +1,9 @@
-# Run: nix eval --impure --raw --expr '(import ./tests/icm.nix).drvPath'
-let
-  inputs = (builtins.getFlake (toString ../.)).inputs;
-  pkgs = inputs.nixpkgs.legacyPackages.${builtins.currentSystem};
-  lib = pkgs.lib;
+{
+  inputs,
+  pkgs,
+  lib,
+  ...
+}: let
   evaluate = packages: settings:
     (inputs.home-manager.lib.homeManagerConfiguration {
       pkgs = packages;
@@ -90,107 +91,252 @@ let
   pruneService = daemon.systemd.user.services.icm-prune;
   hasPackage = config: package:
     builtins.any (installed: installed.drvPath == package.drvPath) config.home.packages;
-in
-  assert !(disabled.systemd.user.services ? icm);
-  assert !(disabled.systemd.user.services ? icm-prune);
-  assert !(disabled.home.file ? "icm/config.toml");
-  assert !(disabled.xdg.configFile ? "icm/daemon.json");
-  assert !(hasPackage disabled expectedPackage);
-  assert daemon.programs.icm.package.drvPath == expectedPackage.drvPath;
-  assert hasPackage daemon expectedPackage;
-  assert daemon.programs.icm.settings == {};
-  assert daemon.home.file."icm/config.toml".source != null;
-  assert descriptor daemon
-  == {
-    url = "http://127.0.0.1:9876/mcp";
-    database = "/home/icm-test/.local/share/icm/memories.db";
-  };
-  assert "${daemon.home.homeDirectory}/${daemon.xdg.configFile."icm/daemon.json".target}" == "${daemon.xdg.configHome}/icm/daemon.json";
-  assert service.Service.ExecStart == ["${lib.getExe expectedPackage} --db /home/icm-test/.local/share/icm/memories.db serve --compact --http 127.0.0.1:9876"];
-  assert service.Service.WorkingDirectory == daemon.home.homeDirectory;
-  assert service.Service.Restart == "on-failure";
-  assert service.Service.RestartSec == "5s";
-  assert service.Unit.After == ["network.target"];
-  assert service.Install.WantedBy == ["default.target"];
-  assert pruneService.Service.ExecStart == ["${lib.getExe expectedPackage} --db /home/icm-test/.local/share/icm/memories.db --no-embeddings prune --threshold 0.3"];
-  assert daemon.systemd.user.timers ? icm-prune;
-  assert integrated.programs.icm.settings.extraction
-  == {
-    store_raw = false;
-    summarizer.provider = "auto";
-  };
-  assert integrated.programs.icm.settings.store.backup.keep_backups == 2;
-  assert integrated.programs.icm.settings.embeddings.model == "intfloat/multilingual-e5-base";
-  assert integrated.programs.antigravity-cli.mcpServers.icm == {url = "http://127.0.0.1:9876/mcp";};
-  assert integrated.programs.codex.seedSettings.mcp_servers.icm
-  == {
-    enabled = true;
-    url = "http://127.0.0.1:9876/mcp";
-  };
-  assert integrated.programs.pi.mcpServers.icm
-  == {
-    command = "${integrated.home.profileDirectory}/bin/icm";
-    args = ["serve" "--compact" "--http-proxy" "http://127.0.0.1:9876"];
-  };
-  assert integrated.programs.claude-code.rules ? icm;
-  assert integrated.programs.claude-code.skills ? icm-recall;
-  assert integrated.programs.claude-code.skills ? icm-remember;
-  assert integrated.programs.codex.skills ? icm-recall;
-  assert integrated.programs.codex.skills ? icm-remember;
-  assert integrated.programs.pi.skills ? icm-recall;
-  assert integrated.programs.antigravity-cli.skills ? icm-recall;
-  assert standaloneIntegration.programs.icm.settings == integrated.programs.icm.settings;
-  assert hasPackage standaloneIntegration expectedPackage;
-  assert standaloneIntegration.home.file."icm/config.toml".source != null;
-  assert !(standaloneIntegration.systemd.user.services ? icm);
-  assert standaloneIntegration.systemd.user.services ? icm-prune;
-  assert !(standaloneIntegration.xdg.configFile ? "icm/daemon.json");
-  assert standaloneIntegration.programs.antigravity-cli.mcpServers.icm
-  == {
-    command = "${standaloneIntegration.home.profileDirectory}/bin/icm";
+  fails = value: !(builtins.tryEval value).success;
+  dbPath = "/home/icm-test/.local/share/icm/memories.db";
+  stdioServer = config: {
+    command = "${config.home.profileDirectory}/bin/icm";
     args = ["serve" "--compact"];
   };
-  assert standaloneIntegration.programs.codex.seedSettings.mcp_servers.icm
-  == {
-    enabled = true;
-    command = "${standaloneIntegration.home.profileDirectory}/bin/icm";
-    args = ["serve" "--compact"];
+in {
+  testDisabledAddsNothing = {
+    expr = {
+      service = disabled.systemd.user.services ? icm;
+      pruneService = disabled.systemd.user.services ? icm-prune;
+      configFile = disabled.home.file ? "icm/config.toml";
+      descriptor = disabled.xdg.configFile ? "icm/daemon.json";
+      package = hasPackage disabled expectedPackage;
+    };
+    expected = {
+      service = false;
+      pruneService = false;
+      configFile = false;
+      descriptor = false;
+      package = false;
+    };
   };
-  assert standaloneIntegration.programs.pi.mcpServers.icm
-  == {
-    command = "${standaloneIntegration.home.profileDirectory}/bin/icm";
-    args = ["serve" "--compact"];
+  testDaemonPackage = {
+    expr = {
+      isDefault = daemon.programs.icm.package.drvPath == expectedPackage.drvPath;
+      installed = hasPackage daemon expectedPackage;
+    };
+    expected = {
+      isDefault = true;
+      installed = true;
+    };
   };
-  assert descriptor custom
-  == {
-    url = "http://[::1]:19876/mcp";
-    database = "/home/icm-test/memories.db";
+  testDaemonSettingsEmpty = {
+    expr = daemon.programs.icm.settings;
+    expected = {};
   };
-  assert custom.systemd.user.services.icm.Service.ExecStart == ["${lib.getExe pkgs.hello} --db /home/icm-test/memories.db serve --compact --http '[::1]:19876'"];
-  assert custom.programs.icm.settings.store.path == "/home/icm-test/memories.db";
-  assert (descriptor relative).database == "/home/icm-test/.icm/project.db";
-  assert relative.systemd.user.services.icm.Service.ExecStart == ["${lib.getExe expectedPackage} --db /home/icm-test/.icm/project.db serve --compact --http 127.0.0.1:9876"];
-  assert relative.programs.icm.settings.store.path == ".icm/project.db";
-  assert (descriptor empty).database == "/home/icm-test/data/icm/memories.db";
-  assert empty.systemd.user.services.icm.Service.ExecStart == ["${lib.getExe expectedPackage} --db /home/icm-test/data/icm/memories.db serve --compact --http 127.0.0.1:9876"];
-  assert empty.programs.icm.settings.store.path == "";
-  assert darwin.launchd.agents.icm.enable;
-  assert darwin.launchd.agents.icm.config.ProgramArguments
-  == [
-    (lib.getExe darwinExpectedPackage)
-    "--db"
-    "/home/icm-test/Library/Application Support/dev.icm.icm/memories.db"
-    "serve"
-    "--compact"
-    "--http"
-    "127.0.0.1:9876"
-  ];
-  assert darwin.launchd.agents.icm-prune.enable;
-  assert (descriptor darwin).database == "/home/icm-test/Library/Application Support/dev.icm.icm/memories.db";
-  assert !(darwinDisabled.launchd.agents ? icm);
-  assert !(darwinDisabled.launchd.agents ? icm-prune);
-  assert darwinDisabled.programs.icm.settings == {};
-  assert !(darwinDisabled.xdg.configFile ? "icm/daemon.json");
-  assert !(builtins.tryEval missingPackage.home.activationPackage.drvPath).success;
-  assert !(builtins.tryEval remote.programs.icm.daemon.address).success;
-    daemon.home.file."icm/config.toml".source
+  testDaemonConfigFileManaged = {
+    expr = daemon.home.file."icm/config.toml".source != null;
+    expected = true;
+  };
+  testDaemonDescriptor = {
+    expr = descriptor daemon;
+    expected = {
+      url = "http://127.0.0.1:9876/mcp";
+      database = dbPath;
+    };
+  };
+  testDaemonDescriptorPath = {
+    expr = "${daemon.home.homeDirectory}/${daemon.xdg.configFile."icm/daemon.json".target}";
+    expected = "${daemon.xdg.configHome}/icm/daemon.json";
+  };
+  testDaemonService = {
+    expr = {
+      execStart = service.Service.ExecStart;
+      workingDirectory = service.Service.WorkingDirectory;
+      restart = service.Service.Restart;
+      restartSec = service.Service.RestartSec;
+      after = service.Unit.After;
+      wantedBy = service.Install.WantedBy;
+    };
+    expected = {
+      execStart = ["${lib.getExe expectedPackage} --db ${dbPath} serve --compact --http 127.0.0.1:9876"];
+      workingDirectory = daemon.home.homeDirectory;
+      restart = "on-failure";
+      restartSec = "5s";
+      after = ["network.target"];
+      wantedBy = ["default.target"];
+    };
+  };
+  testPruneService = {
+    expr = {
+      execStart = pruneService.Service.ExecStart;
+      timer = daemon.systemd.user.timers ? icm-prune;
+    };
+    expected = {
+      execStart = ["${lib.getExe expectedPackage} --db ${dbPath} --no-embeddings prune --threshold 0.3"];
+      timer = true;
+    };
+  };
+  testIntegratedSettings = {
+    expr = {
+      inherit (integrated.programs.icm.settings) extraction;
+      keepBackups = integrated.programs.icm.settings.store.backup.keep_backups;
+      embeddingModel = integrated.programs.icm.settings.embeddings.model;
+    };
+    expected = {
+      extraction = {
+        store_raw = false;
+        summarizer.provider = "auto";
+      };
+      keepBackups = 2;
+      embeddingModel = "intfloat/multilingual-e5-base";
+    };
+  };
+  testIntegratedMcpServersUseDaemon = {
+    expr = {
+      agy = integrated.programs.antigravity-cli.mcpServers.icm;
+      codex = integrated.programs.codex.seedSettings.mcp_servers.icm;
+      pi = integrated.programs.pi.mcpServers.icm;
+    };
+    expected = {
+      agy = {url = "http://127.0.0.1:9876/mcp";};
+      codex = {
+        enabled = true;
+        url = "http://127.0.0.1:9876/mcp";
+      };
+      pi = {
+        command = "${integrated.home.profileDirectory}/bin/icm";
+        args = ["serve" "--compact" "--http-proxy" "http://127.0.0.1:9876"];
+      };
+    };
+  };
+  testIntegratedRulesAndSkills = {
+    expr = {
+      claudeRule = integrated.programs.claude-code.rules ? icm;
+      claudeRecall = integrated.programs.claude-code.skills ? icm-recall;
+      claudeRemember = integrated.programs.claude-code.skills ? icm-remember;
+      codexRecall = integrated.programs.codex.skills ? icm-recall;
+      codexRemember = integrated.programs.codex.skills ? icm-remember;
+      piRecall = integrated.programs.pi.skills ? icm-recall;
+      agyRecall = integrated.programs.antigravity-cli.skills ? icm-recall;
+    };
+    expected = {
+      claudeRule = true;
+      claudeRecall = true;
+      claudeRemember = true;
+      codexRecall = true;
+      codexRemember = true;
+      piRecall = true;
+      agyRecall = true;
+    };
+  };
+  testStandaloneMatchesIntegratedSettings = {
+    expr = standaloneIntegration.programs.icm.settings;
+    expected = integrated.programs.icm.settings;
+  };
+  testStandaloneHasNoDaemon = {
+    expr = {
+      package = hasPackage standaloneIntegration expectedPackage;
+      configFile = standaloneIntegration.home.file."icm/config.toml".source != null;
+      service = standaloneIntegration.systemd.user.services ? icm;
+      pruneService = standaloneIntegration.systemd.user.services ? icm-prune;
+      descriptor = standaloneIntegration.xdg.configFile ? "icm/daemon.json";
+    };
+    expected = {
+      package = true;
+      configFile = true;
+      service = false;
+      pruneService = true;
+      descriptor = false;
+    };
+  };
+  testStandaloneMcpServersUseStdio = {
+    expr = {
+      agy = standaloneIntegration.programs.antigravity-cli.mcpServers.icm;
+      codex = standaloneIntegration.programs.codex.seedSettings.mcp_servers.icm;
+      pi = standaloneIntegration.programs.pi.mcpServers.icm;
+    };
+    expected = {
+      agy = stdioServer standaloneIntegration;
+      codex = {enabled = true;} // stdioServer standaloneIntegration;
+      pi = stdioServer standaloneIntegration;
+    };
+  };
+  testCustomAddressPackageAndPath = {
+    expr = {
+      descriptor = descriptor custom;
+      execStart = custom.systemd.user.services.icm.Service.ExecStart;
+      storePath = custom.programs.icm.settings.store.path;
+    };
+    expected = {
+      descriptor = {
+        url = "http://[::1]:19876/mcp";
+        database = "/home/icm-test/memories.db";
+      };
+      execStart = ["${lib.getExe pkgs.hello} --db /home/icm-test/memories.db serve --compact --http '[::1]:19876'"];
+      storePath = "/home/icm-test/memories.db";
+    };
+  };
+  testRelativeStorePathResolvesAgainstHome = {
+    expr = {
+      database = (descriptor relative).database;
+      execStart = relative.systemd.user.services.icm.Service.ExecStart;
+      storePath = relative.programs.icm.settings.store.path;
+    };
+    expected = {
+      database = "/home/icm-test/.icm/project.db";
+      execStart = ["${lib.getExe expectedPackage} --db /home/icm-test/.icm/project.db serve --compact --http 127.0.0.1:9876"];
+      storePath = ".icm/project.db";
+    };
+  };
+  testEmptyStorePathUsesDataHome = {
+    expr = {
+      database = (descriptor empty).database;
+      execStart = empty.systemd.user.services.icm.Service.ExecStart;
+      storePath = empty.programs.icm.settings.store.path;
+    };
+    expected = {
+      database = "/home/icm-test/data/icm/memories.db";
+      execStart = ["${lib.getExe expectedPackage} --db /home/icm-test/data/icm/memories.db serve --compact --http 127.0.0.1:9876"];
+      storePath = "";
+    };
+  };
+  testDarwinLaunchdAgents = {
+    expr = {
+      daemon = darwin.launchd.agents.icm.enable;
+      programArguments = darwin.launchd.agents.icm.config.ProgramArguments;
+      prune = darwin.launchd.agents.icm-prune.enable;
+      database = (descriptor darwin).database;
+    };
+    expected = {
+      daemon = true;
+      programArguments = [
+        (lib.getExe darwinExpectedPackage)
+        "--db"
+        "/home/icm-test/Library/Application Support/dev.icm.icm/memories.db"
+        "serve"
+        "--compact"
+        "--http"
+        "127.0.0.1:9876"
+      ];
+      prune = true;
+      database = "/home/icm-test/Library/Application Support/dev.icm.icm/memories.db";
+    };
+  };
+  testDarwinDisabledAddsNothing = {
+    expr = {
+      daemon = darwinDisabled.launchd.agents ? icm;
+      prune = darwinDisabled.launchd.agents ? icm-prune;
+      settings = darwinDisabled.programs.icm.settings;
+      descriptor = darwinDisabled.xdg.configFile ? "icm/daemon.json";
+    };
+    expected = {
+      daemon = false;
+      prune = false;
+      settings = {};
+      descriptor = false;
+    };
+  };
+  testNullPackageIsRejected = {
+    expr = fails missingPackage.home.activationPackage.drvPath;
+    expected = true;
+  };
+  testNonLoopbackAddressIsRejected = {
+    expr = fails remote.programs.icm.daemon.address;
+    expected = true;
+  };
+}

@@ -28,7 +28,8 @@ Run from the repo root:
 - `nh home switch .` — apply Home Manager / user config changes (`modules/home-manager*`, `custom-home-manager-options`, `programs.pi`)
 - `nh os switch .` — apply NixOS system changes
 - `nh darwin switch .` — apply nix-darwin system changes
-- `nix flake check`
+- `nix flake check` — run every check: all tests plus an evaluation of each host profile
+- `nix build --no-link .#checks.x86_64-linux.<name>` — run one check (`<name>` is a file in `tests/`, or a `home-*` / `darwin-*` profile)
 - `nix build .#neovim`
 - `nix build .#helium`
 - `nix develop ./templates/nodejs26`
@@ -53,6 +54,17 @@ Run from the repo root:
 | Edit secrets                      | `secrets/`                                                                       | Use `nix run nixpkgs#sops -- secrets.yaml`                                                              |
 | Update inputs                     | `scripts/update-*-inputs.sh` or `nix run github:zhongjis/nix-update-input`       |                                                                                                         |
 
+## TESTS
+
+- Every `tests/<name>.nix` is auto-discovered as `checks.<system>.<name>` by [the check harness](flake-parts/checks.nix). Do not hand-register it; `git add` a new file so the flake sees it.
+- A test file is a function `{inputs, self, pkgs, lib, system, ...}:` that returns an attrset:
+  - `test<Name> = { expr = <value>; expected = <value>; };` — one named case. A failure prints the name, the expected value, and the result.
+  - `build = <derivation>;` — optional; for behavior that must run, such as a script. The check builds it.
+  - `systems = ["x86_64-linux"];` — optional; limits the check to those systems.
+- Read the flake through `self` and `inputs`. Never call `builtins.getFlake` on the repo.
+- Test a module with a small `homeManagerConfiguration` that imports only that module ([example](tests/icm.nix)). Read a real host profile through `self.homeConfigurations` only when the test is about that host.
+- `home-*` and `darwin-*` checks evaluate each host profile without building it, on every system.
+
 ## GOTCHAS
 
 - Modules are auto-discovered. Add the `.nix` file in the correct subtree and enable the generated option; do not hand-register it.
@@ -61,14 +73,14 @@ Run from the repo root:
 - `system.stateVersion` and `home.stateVersion` are host-owned migration boundaries; check the host before changing them.
 - Home Manager-owned changes (including Pi settings under `programs.pi`) require `nh home switch .`, not `nh os switch .` or `nh darwin switch .`.
 - Edit secrets with `nix run nixpkgs#sops -- secrets.yaml`; the age key lives at `~/.config/sops/age/keys.txt`.
-- Verify changes with the smallest relevant check. Run `nix flake check` only when broader flake validation is warranted.
+- Verify changes with the smallest relevant check (see TESTS). Run `nix flake check` only when broader flake validation is warranted.
 
 ## ICM HOME MANAGER
 
 - [The ICM custom module](custom-home-manager-options/icm/default.nix) owns shared agent MCP/rules/skills/read-hook configuration, daily pruning (`icm-prune`), and the shared HTTP/MCP user daemon (`systemd` on Linux, `launchd` on macOS); its default package comes from `inputs.llm-agents`.
 - The loopback-only daemon runs `serve --compact --http` and publishes `$XDG_CONFIG_HOME/icm/daemon.json` with its MCP URL and absolute database path, matching service `--db`. Nonempty `settings.store.path` resolves against home; otherwise it uses the platform default (`$XDG_DATA_HOME/icm/memories.db` on Linux, `~/Library/Application Support/dev.icm.icm/memories.db` on macOS). [Framework home](hosts/framework-16/home.nix) and [Mac home](hosts/mac-m1-max/home.nix) enable it.
 - Claude Code, Codex, and Antigravity connect directly over Streamable HTTP MCP (`http://127.0.0.1:9876/mcp`); Pi connects via stdio `icm serve --compact --http-proxy`. Read hooks (`SessionStart`, `UserPromptSubmit`) pass `--no-embeddings`; noisy `PostToolUse` scraping is off.
-- Verify module configuration without activation: `nix eval --impure --raw --expr '(import ./tests/icm.nix).drvPath'` ([regression check](tests/icm.nix)).
+- Verify module configuration without activation: `nix build --no-link .#checks.x86_64-linux.icm` ([regression check](tests/icm.nix)).
 - Migrating a host's icm database to the `intfloat/multilingual-e5-base` embedding model: follow the user-invoked [`icm-migrate` skill](.agents/skills/icm-migrate/SKILL.md).
 
 - Beads: [module](custom-home-manager-options/beads), [eval check](tests/beads.nix), and [operations guide](docs/guides/beads.md) own the global shared database and login service.

@@ -1,19 +1,50 @@
-# Run: nix eval --impure --raw --expr '(import ./tests/rtk.nix).drvPath'
-let
-  flake = builtins.getFlake (toString ../.);
-  config = flake.homeConfigurations."zshen@framework-16".config;
-  lib = flake.inputs.nixpkgs.lib;
-  rtkPackage = flake.inputs.llm-agents.packages.${builtins.currentSystem}.rtk;
+{
+  inputs,
+  self,
+  lib,
+  ...
+}: let
+  config = self.homeConfigurations."zshen@framework-16".config;
+  rtkPackage = inputs.llm-agents.packages.x86_64-linux.rtk;
   activation = config.home.activation.rtkCodexHook;
-  hasPackage = builtins.any (package: package.drvPath == rtkPackage.drvPath) config.home.packages;
-in
-  assert config.programs.codex.rtk.enable;
-  assert hasPackage;
-  assert config.home.file ? "rtk/config.toml";
-  assert activation.after == ["linkGeneration"];
-  assert lib.hasInfix "/home/zshen/.codex/hooks.json" activation.data;
-  assert lib.hasInfix "/bin/rtk hook codex" activation.data;
-  assert !(lib.hasInfix "rtk init" activation.data);
-  assert lib.hasInfix "rtk bypass" config.programs.codex.context;
-  assert !(lib.hasInfix "RTK.md" config.programs.codex.context);
-    config.home.activationPackage
+  has = needle: lib.hasInfix needle;
+in {
+  testCodexIntegrationEnabled = {
+    expr = config.programs.codex.rtk.enable;
+    expected = true;
+  };
+  testPackageInstalled = {
+    expr = builtins.any (package: package.drvPath == rtkPackage.drvPath) config.home.packages;
+    expected = true;
+  };
+  testConfigFileManaged = {
+    expr = config.home.file ? "rtk/config.toml";
+    expected = true;
+  };
+  testCodexHookRunsAfterLinkGeneration = {
+    expr = activation.after;
+    expected = ["linkGeneration"];
+  };
+  testCodexHookScript = {
+    expr = {
+      writesHooksJson = has "/home/zshen/.codex/hooks.json" activation.data;
+      runsRtkHook = has "/bin/rtk hook codex" activation.data;
+      runsRtkInit = has "rtk init" activation.data;
+    };
+    expected = {
+      writesHooksJson = true;
+      runsRtkHook = true;
+      runsRtkInit = false;
+    };
+  };
+  testCodexContext = {
+    expr = {
+      mentionsBypass = has "rtk bypass" config.programs.codex.context;
+      mentionsRtkMd = has "RTK.md" config.programs.codex.context;
+    };
+    expected = {
+      mentionsBypass = true;
+      mentionsRtkMd = false;
+    };
+  };
+}

@@ -116,6 +116,7 @@
         ./flake-parts/overlays.nix
         ./flake-parts/modules.nix
         ./flake-parts/templates.nix
+        ./flake-parts/checks.nix
       ];
     };
 }

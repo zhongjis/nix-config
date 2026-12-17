@@ -1,7 +1,8 @@
-# Run from the repository root: nix build --impure --no-link --file tests/shadcn-mcp.nix
-let
-  inputs = (builtins.getFlake (toString ../.)).inputs;
-  pkgs = inputs.nixpkgs.legacyPackages.${builtins.currentSystem};
+{
+  inputs,
+  pkgs,
+  ...
+}: let
   serverFor = packages:
     (import ../modules/home-manager/features/ai-tools/common/mcp {
       pkgs = packages;
@@ -12,7 +13,8 @@ let
         isWork = false;
         isPersonal = false;
       };
-    }).programs.mcp.servers.shadcn;
+      # The module wraps its body in mkIf; `content` is that body.
+    }).config.content.programs.mcp.servers.shadcn;
   server = serverFor pkgs;
   stub = pkgs.writeScriptBin "npx" ''
     #!${pkgs.python3}/bin/python3
@@ -21,8 +23,12 @@ let
     sys.exit(23)
   '';
   probe = serverFor (pkgs // {nodejs_24 = stub;});
-in
-  assert server.args == ["--yes" "shadcn@latest" "mcp"];
+in {
+  testServerArgs = {
+    expr = server.args;
+    expected = ["--yes" "shadcn@latest" "mcp"];
+  };
+  build =
     pkgs.runCommand "shadcn-mcp-test" {
       nativeBuildInputs = [pkgs.python3 pkgs.shellcheck];
       passthru.wrapper = builtins.dirOf (builtins.dirOf server.command);
@@ -48,4 +54,5 @@ in
       shellcheck ${server.command}
       ${pkgs.bash}/bin/bash -n ${server.command}
       touch "$out"
-    ''
+    '';
+}

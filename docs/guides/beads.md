@@ -46,7 +46,7 @@ No tracker pull, sync or push runs during activation or service startup.
 ## Verify and apply
 
 ```sh
-nix eval --impure --raw --expr '(import ./tests/beads.nix).drvPath'
+nix build --no-link .#checks.x86_64-linux.beads
 nh home switch .
 systemctl --user status beads.service
 zsh -lc 'bd ping; bd prime'

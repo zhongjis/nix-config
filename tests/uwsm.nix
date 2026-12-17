@@ -1,20 +1,24 @@
-let
-  f = builtins.getFlake (toString ../.);
-  c = f.nixosConfigurations.framework-16.config;
-  pkgs = f.nixosConfigurations.framework-16.pkgs;
+{
+  inputs,
+  self,
+  ...
+}: let
+  c = self.nixosConfigurations.framework-16.config;
+  pkgs = self.nixosConfigurations.framework-16.pkgs;
   lib = pkgs.lib;
-  hm = f.homeConfigurations."zshen@framework-16".config;
+  hm = self.homeConfigurations."zshen@framework-16".config;
   execOnce = map (entry: entry.command) hm.wayland.windowManager.hyprland.settings.startupCommands._var;
   xdg = lib.findFirst (lib.hasSuffix "/bin/xdg") (throw "missing xdg startup") execOnce;
-  original = f.inputs.hyprland.packages.${pkgs.stdenv.hostPlatform.system}.hyprland.override {
+  original = inputs.hyprland.packages.${pkgs.stdenv.hostPlatform.system}.hyprland.override {
     enableXWayland = c.programs.hyprland.xwayland.enable;
   };
   installed = pkgs.buildEnv {
     name = "uwsm-installed";
     paths = [c.programs.hyprland.package];
   };
-in
-  pkgs.runCommand "uwsm-regression" {} ''
+in {
+  systems = ["x86_64-linux"];
+  build = pkgs.runCommand "uwsm-regression" {} ''
     fail() { echo "FAIL: $*" >&2; exit 1; }
     test -x ${installed}/bin/Hyprland || fail 'installed binary'
     test "$(readlink -f ${installed}/bin/Hyprland)" = "$(readlink -f ${original}/bin/Hyprland)" || fail 'installed binary identity'
@@ -28,7 +32,7 @@ in
     grep -Fx 'TryExec=${lib.getExe' c.programs.uwsm.package "uwsm"}' "$desktop/hyprland-uwsm.desktop" || fail 'absolute UWSM TryExec'
     grep -Fx 'DesktopNames=Hyprland' "$desktop/hyprland-uwsm.desktop" || fail DesktopNames
     test '${builtins.toJSON c.programs.uwsm.enable}' = true || fail 'UWSM enabled'
-    test '${c.services.displayManager.defaultSession}' = hyprland || fail 'direct default preserved'
+    test '${c.services.displayManager.defaultSession}' = hyprland-uwsm || fail 'UWSM session is the default'
     cmp "$desktop/hyprland.desktop" ${original}/share/wayland-sessions/hyprland.desktop || fail 'direct desktop preserved'
     test "$(readlink -f ${c.programs.hyprland.package}/bin/Hyprland)" = "$(readlink -f ${original}/bin/Hyprland)" || fail 'binary identity'
     test '${builtins.toJSON c.programs.hyprland.package.providedSessions}' = '${builtins.toJSON original.providedSessions}' || fail providedSessions
@@ -103,4 +107,5 @@ in
     done
     echo 'PASS: logout lifecycle and menu baseline'
     touch "$out"
-  ''
+  '';
+}

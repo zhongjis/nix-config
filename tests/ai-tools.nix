@@ -1,33 +1,22 @@
-# Run: nix eval --impure --raw --expr '(import ./tests/ai-tools.nix).drvPath'
-let
-  flake = builtins.getFlake (toString ../.);
-  selfSrc = builtins.path {
-    path = ../.;
-    name = "nix-config-test-src";
-    filter = path: type:
-      type
-      != "socket"
-      && !(builtins.elem (baseNameOf path) [".git" ".codegraph"]);
-  };
-  inputs =
-    flake.inputs
-    // {
-      self = flake // {outPath = selfSrc;};
-    };
-  system = builtins.currentSystem;
+{
+  inputs,
+  self,
+  lib,
+  system,
+  ...
+}: let
   pkgs = import inputs.nixpkgs {
     inherit system;
     config.allowUnfree = true;
     overlays = [
-      flake.overlays.modifications
-      flake.overlays.stable-packages
+      self.overlays.modifications
+      self.overlays.stable-packages
     ];
   };
-  lib = pkgs.lib;
   myLib = import ../lib {
     inherit inputs;
     nixpkgs = inputs.nixpkgs;
-    overlays = flake.overlays;
+    overlays = self.overlays;
   };
 
   evaluate = settings:
@@ -129,89 +118,168 @@ let
   missingProfile = evaluate {
     myHomeManager.ai-tools.enable = true;
   };
-in
+  programs = cfg: names: lib.genAttrs names (name: cfg.programs.${name}.enable);
+  files = cfg: names: lib.genAttrs names (name: cfg.home.file ? ${name});
+  activations = cfg: names: lib.genAttrs names (name: cfg.home.activation ? ${name});
+  secrets = cfg: names: lib.genAttrs names (name: cfg.sops.secrets ? ${name});
+  all = value: names: lib.genAttrs names (_: value);
+  evaluates = cfg: (builtins.tryEval cfg.home.activationPackage.drvPath).success;
+
+  agents = ["antigravity-cli" "claude-code" "codex" "github-copilot-cli" "pi" "opencode" "oh-my-pi"];
+in {
   # Master switch off: nothing leaks and aiProfile need not be set.
-  assert !disabled.programs.antigravity-cli.enable;
-  assert !disabled.programs.claude-code.enable;
-  assert !disabled.programs.codex.enable;
-  assert !disabled.programs.github-copilot-cli.enable;
-  assert !disabled.programs.pi.enable;
-  assert !disabled.programs.opencode.enable;
-  assert !disabled.programs."oh-my-pi".enable;
-  assert !disabled.programs.mcp.enable;
-  assert !disabled.programs.beads.enable;
-  assert !(disabled.home.activation ? claudeCodePermissions);
-  assert !(disabled.home.activation ? seedCodexConfig);
-  assert !(disabled.home.file ? ".pi/agent/lsp.json");
-  assert !(disabled.home.file ? ".pi/agent/intercom/config.json");
-  assert !(disabled.home.file ? ".omo/omo.jsonc");
-  assert !(disabled.home.file ? ".factory/AGENTS.md");
-  assert !(disabled.sops.secrets ? opencode_zen_api_key);
-  assert !(disabled.sops.secrets ? context7_api_key);
-  assert !(hasPackage disabled pkgs.nodejs_24);
-  assert builtins.isString disabled.home.activationPackage.drvPath;
+  testDisabledPrograms = {
+    expr = programs disabled (agents ++ ["mcp" "beads"]);
+    expected = all false (agents ++ ["mcp" "beads"]);
+  };
+  testDisabledLeavesNoTraces = {
+    expr = {
+      activation = activations disabled ["claudeCodePermissions" "seedCodexConfig"];
+      file = files disabled [".pi/agent/lsp.json" ".pi/agent/intercom/config.json" ".omo/omo.jsonc" ".factory/AGENTS.md"];
+      secret = secrets disabled ["opencode_zen_api_key" "context7_api_key"];
+      nodejs = hasPackage disabled pkgs.nodejs_24;
+      evaluates = evaluates disabled;
+    };
+    expected = {
+      activation = all false ["claudeCodePermissions" "seedCodexConfig"];
+      file = all false [".pi/agent/lsp.json" ".pi/agent/intercom/config.json" ".omo/omo.jsonc" ".factory/AGENTS.md"];
+      secret = all false ["opencode_zen_api_key" "context7_api_key"];
+      nodejs = false;
+      evaluates = true;
+    };
+  };
   # Master switch off overrides explicit child enables.
-  assert !disabledWithOptIn.programs.claude-code.enable;
-  assert !disabledWithOptIn.programs.github-copilot-cli.enable;
-  assert !disabledWithOptIn.programs.opencode.enable;
-  assert !disabledWithOptIn.programs."oh-my-pi".enable;
-  assert !(disabledWithOptIn.home.file ? ".factory/AGENTS.md");
-  assert !(disabledWithOptIn.home.file ? ".omo/omo.jsonc");
+  testDisabledOverridesOptIn = {
+    expr = {
+      program = programs disabledWithOptIn ["claude-code" "github-copilot-cli" "opencode" "oh-my-pi"];
+      file = files disabledWithOptIn [".factory/AGENTS.md" ".omo/omo.jsonc"];
+    };
+    expected = {
+      program = all false ["claude-code" "github-copilot-cli" "opencode" "oh-my-pi"];
+      file = all false [".factory/AGENTS.md" ".omo/omo.jsonc"];
+    };
+  };
   # Personal profile defaults: agy, claude-code, codex, pi on; copilot and rest off.
-  assert defaultPersonal.programs.antigravity-cli.enable;
-  assert defaultPersonal.programs.claude-code.enable;
-  assert defaultPersonal.programs.codex.enable;
-  assert !defaultPersonal.programs.github-copilot-cli.enable;
-  assert defaultPersonal.programs.pi.enable;
-  assert !defaultPersonal.programs.opencode.enable;
-  assert !defaultPersonal.programs."oh-my-pi".enable;
-  assert !(defaultPersonal.home.file ? ".factory/AGENTS.md");
-  assert !(defaultPersonal.home.file ? ".omo/omo.jsonc");
-  assert defaultPersonal.home.file ? ".pi/agent/lsp.json";
-  assert defaultPersonal.programs.mcp.enable;
-  assert defaultPersonal.programs.beads.enable;
-  assert hasPackage defaultPersonal pkgs.nodejs_24;
+  testPersonalDefaults = {
+    expr = {
+      program = programs defaultPersonal (agents ++ ["mcp" "beads"]);
+      file = files defaultPersonal [".factory/AGENTS.md" ".omo/omo.jsonc" ".pi/agent/lsp.json"];
+      nodejs = hasPackage defaultPersonal pkgs.nodejs_24;
+    };
+    expected = {
+      program = {
+        "antigravity-cli" = true;
+        "claude-code" = true;
+        codex = true;
+        "github-copilot-cli" = false;
+        pi = true;
+        opencode = false;
+        "oh-my-pi" = false;
+        mcp = true;
+        beads = true;
+      };
+      file = {
+        ".factory/AGENTS.md" = false;
+        ".omo/omo.jsonc" = false;
+        ".pi/agent/lsp.json" = true;
+      };
+      nodejs = true;
+    };
+  };
   # Work profile defaults: pi and copilot on; agy, claude-code, codex, and rest off.
-  assert !defaultWork.programs.antigravity-cli.enable;
-  assert !defaultWork.programs.claude-code.enable;
-  assert !defaultWork.programs.codex.enable;
-  assert defaultWork.programs.github-copilot-cli.enable;
-  assert defaultWork.programs.pi.enable;
-  assert !defaultWork.programs.opencode.enable;
-  assert !defaultWork.programs."oh-my-pi".enable;
-  assert !(defaultWork.home.activation ? claudeCodePermissions);
-  assert !(defaultWork.home.activation ? seedCodexConfig);
-  assert defaultWork.home.file ? "/home/ai-tools-test/.copilot/copilot-instructions.md";
-  assert defaultWork.home.file ? "/home/ai-tools-test/.copilot/mcp-config.json";
-  assert !(defaultWork.home.file ? "/home/ai-tools-test/.copilot/config.json");
-  assert builtins.isString defaultWork.home.activationPackage.drvPath;
+  testWorkDefaults = {
+    expr = {
+      program = programs defaultWork agents;
+      activation = activations defaultWork ["claudeCodePermissions" "seedCodexConfig"];
+      file = files defaultWork [
+        "/home/ai-tools-test/.copilot/copilot-instructions.md"
+        "/home/ai-tools-test/.copilot/mcp-config.json"
+        "/home/ai-tools-test/.copilot/config.json"
+      ];
+      evaluates = evaluates defaultWork;
+    };
+    expected = {
+      program = {
+        "antigravity-cli" = false;
+        "claude-code" = false;
+        codex = false;
+        "github-copilot-cli" = true;
+        pi = true;
+        opencode = false;
+        "oh-my-pi" = false;
+      };
+      activation = all false ["claudeCodePermissions" "seedCodexConfig"];
+      file = {
+        "/home/ai-tools-test/.copilot/copilot-instructions.md" = true;
+        "/home/ai-tools-test/.copilot/mcp-config.json" = true;
+        "/home/ai-tools-test/.copilot/config.json" = false;
+      };
+      evaluates = true;
+    };
+  };
   # Work profile can still override individual tool defaults.
-  assert workOverrides.programs.claude-code.enable;
-  assert !workOverrides.programs.github-copilot-cli.enable;
-  assert workOverrides.programs.pi.enable;
+  testWorkOverrides = {
+    expr = programs workOverrides ["claude-code" "github-copilot-cli" "pi"];
+    expected = {
+      "claude-code" = true;
+      "github-copilot-cli" = false;
+      pi = true;
+    };
+  };
   # Selective disable: disabling agy/codex/pi leaves claude-code and shared nodejs_24 intact.
-  assert !onlyClaude.programs.antigravity-cli.enable;
-  assert onlyClaude.programs.claude-code.enable;
-  assert !onlyClaude.programs.codex.enable;
-  assert !onlyClaude.programs.pi.enable;
-  assert !(onlyClaude.home.activation ? seedCodexConfig);
-  assert !(onlyClaude.home.file ? ".pi/agent/lsp.json");
-  assert !(onlyClaude.home.file ? ".pi/agent/intercom/config.json");
-  assert !(onlyClaude.sops.secrets ? opencode_zen_api_key);
-  assert hasPackage onlyClaude pkgs.nodejs_24;
+  testOnlyClaude = {
+    expr = {
+      program = programs onlyClaude ["antigravity-cli" "claude-code" "codex" "pi"];
+      activation = activations onlyClaude ["seedCodexConfig"];
+      file = files onlyClaude [".pi/agent/lsp.json" ".pi/agent/intercom/config.json"];
+      secret = secrets onlyClaude ["opencode_zen_api_key"];
+      nodejs = hasPackage onlyClaude pkgs.nodejs_24;
+    };
+    expected = {
+      program = {
+        "antigravity-cli" = false;
+        "claude-code" = true;
+        codex = false;
+        pi = false;
+      };
+      activation = all false ["seedCodexConfig"];
+      file = all false [".pi/agent/lsp.json" ".pi/agent/intercom/config.json"];
+      secret = all false ["opencode_zen_api_key"];
+      nodejs = true;
+    };
+  };
   # Disabling claude-code removes its activation hooks and session variables.
-  assert !noClaude.programs.claude-code.enable;
-  assert !(noClaude.home.activation ? claudeCodePermissions);
-  assert !(noClaude.home.activation ? claudeCodeDirenvHooks);
-  assert !(noClaude.home.sessionVariables ? CLAUDE_CODE_DISABLE_AUTO_MEMORY);
-  assert noClaude.programs.codex.enable;
+  testNoClaude = {
+    expr = {
+      program = programs noClaude ["claude-code" "codex"];
+      activation = activations noClaude ["claudeCodePermissions" "claudeCodeDirenvHooks"];
+      autoMemoryVariable = noClaude.home.sessionVariables ? CLAUDE_CODE_DISABLE_AUTO_MEMORY;
+    };
+    expected = {
+      program = {
+        "claude-code" = false;
+        codex = true;
+      };
+      activation = all false ["claudeCodePermissions" "claudeCodeDirenvHooks"];
+      autoMemoryVariable = false;
+    };
+  };
   # Opt-in tools activate cleanly when enabled.
-  assert optInAll.programs.github-copilot-cli.enable;
-  assert optInAll.programs.opencode.enable;
-  assert optInAll.home.file ? ".omo/omo.jsonc";
-  assert optInAll.programs."oh-my-pi".enable;
-  assert optInAll.home.file ? ".factory/AGENTS.md";
-  assert optInAll.sops.secrets ? openrouter_api_key;
+  testOptInAll = {
+    expr = {
+      program = programs optInAll ["github-copilot-cli" "opencode" "oh-my-pi"];
+      file = files optInAll [".omo/omo.jsonc" ".factory/AGENTS.md"];
+      secret = secrets optInAll ["openrouter_api_key"];
+    };
+    expected = {
+      program = all true ["github-copilot-cli" "opencode" "oh-my-pi"];
+      file = all true [".omo/omo.jsonc" ".factory/AGENTS.md"];
+      secret = all true ["openrouter_api_key"];
+    };
+  };
   # Enabling ai-tools without aiProfile triggers the assertion.
-  assert !(builtins.tryEval missingProfile.home.activationPackage.drvPath).success;
-    defaultPersonal.home.activationPackage
+  testMissingProfileIsRejected = {
+    expr = evaluates missingProfile;
+    expected = false;
+  };
+}
