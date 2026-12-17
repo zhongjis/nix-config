@@ -4,6 +4,7 @@
 # (`resume=claude --resume <id>`), so panda-focus can bring it back after a reboot. Runs again on /clear,
 # /resume and compaction. Does nothing outside herdr-core or for sub-agents.
 # After a compaction, `orch-context=orch:<role>` runs `orch epic context` (orchestrator) or `orch agent context` (worker); a script path runs that script.
+# After /clear, an `orch:orchestrator` terminal runs `orch epic stop`: clearing ends orchestrator mode.
 # Its output comes back in context, since compaction summarizes the session's state away.
 
 input=$(cat)
@@ -33,9 +34,11 @@ fi
 # mid-session fires no SessionStart, so the label holds the model the session started or resumed with.
 model=$(printf '%s' "$input" | jq -r '.model | if type == "string" then . elif type == "object" then (.id // empty) else empty end' 2>/dev/null)
 [ -z "$model" ] || hc label "$HC_TERMINAL_ID" "model=$model" >/dev/null 2>&1 || :
-case "$input" in *'"source"'*'"compact"'*) ;; *) exit 0 ;; esac
+case "$input" in *'"source"'*'"compact"'*) source=compact ;; *'"source"'*'"clear"'*) source=clear ;; *) exit 0 ;; esac
 script=$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null | jq -r '.labels["orch-context"] // empty' 2>/dev/null)
 [ -n "$script" ] || exit 0
+# /clear ends orchestrator mode, as --off does; it leaves worker terminals alone.
+[ "$source" = compact ] || [ "$script" = orch:orchestrator ] || exit 0
 # A directory is "executable" too: only a runnable file counts.
 if [ "$script" = orch:orchestrator ] || [ "$script" = orch:worker ]; then
   orch=$(command -v orch) || orch=
@@ -44,6 +47,7 @@ if [ "$script" = orch:orchestrator ] || [ "$script" = orch:worker ]; then
     [ -f "$candidate" ] && [ -x "$candidate" ] && orch=$candidate
   done
   [ -n "$orch" ] || exit 0
+  if [ "$source" = clear ]; then "$orch" epic stop >/dev/null 2>&1; exit 0; fi
   if [ "$script" = orch:worker ]; then context=$("$orch" agent context 2>/dev/null) || exit 0
   else context=$("$orch" epic context 2>/dev/null) || exit 0
   fi

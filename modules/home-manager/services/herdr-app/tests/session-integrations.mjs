@@ -1,4 +1,5 @@
 // panda-focus session integrations: after a compaction, an orchestrator terminal (label `orch-context=<script>`)
+// gets the script's output back in context; Claude's /clear and Pi's /new end orchestrator mode (`orch epic stop`);
 // gets the script's output back in context; every other session start only sets the resume label (Claude and Pi also
 // label the model, Pi again on every model switch). Codex sets it
 // only from the terminal's own foreground Codex; agy does too. Copilot skips sub-agents, as Claude does.
@@ -96,6 +97,33 @@ for (const role of ["orchestrator", "worker"]) for (const mode of ["path", "prof
 }
 
 const MISSING = (path) => `Orchestrator context script missing: ${path}. Run orch epic status --live before acting.`;
+
+for (const role of ["orchestrator", "worker"]) {
+  test(`claude /clear and pi /new: orch:${role} ${role === "orchestrator" ? "stops orchestrator mode" : "is left alone"}`, async () => {
+    const f = fixture(false);
+    writeFileSync(join(f.root, "labels.json"), JSON.stringify({ labels: { "orch-context": `orch:${role}` } }));
+    writeFileSync(join(f.root, "orch"), `#!/bin/sh\necho "$*" >> "${f.root}/orch-calls"\necho 'unexpected output'\n`);
+    chmodSync(join(f.root, "orch"), 0o755);
+    const orchCalls = () => { try { return readFileSync(join(f.root, "orch-calls"), "utf8").trim().split("\n"); } catch { return []; } };
+    assert.equal(claude(f, "clear"), "");
+    assert.match(f.calls(), /label t1 resume=claude --resume abc-123/);
+    const saved = { ...process.env };
+    Object.assign(process.env, f.env);
+    const handlers = {};
+    try {
+      const { default: init } = await import(`${pathToFileURL(join(dir, "pi.ts")).href}?new-${role}`);
+      init({ on: (event, fn) => { handlers[event] = fn; } });
+      await handlers.session_start({ reason: "new" }, { mode: "tui", sessionManager: { getSessionId: () => "s-2" } });
+      await handlers.session_start({ reason: "startup" }, { mode: "tui", sessionManager: { getSessionId: () => "s-3" } });
+    } finally {
+      process.env = saved;
+    }
+    assert.deepEqual(orchCalls(), role === "orchestrator" ? ["epic stop", "epic stop"] : []);
+    // The resume label is written in the background; a new session still gets it.
+    for (let i = 0; i < 50 && !/resume=pi --session s-2/.test(f.calls()); i++) await new Promise((r) => setTimeout(r, 40));
+    assert.match(f.calls(), /label t1 resume=pi --session s-2/);
+  });
+}
 
 test("claude: compaction with a missing or non-executable script says so", () => {
   const f = fixture(false);

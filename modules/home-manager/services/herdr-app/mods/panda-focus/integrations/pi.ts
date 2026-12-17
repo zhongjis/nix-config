@@ -3,6 +3,7 @@
 // so panda-focus can bring it back after a reboot. Runs again on /new and /resume. Does nothing outside herdr-core.
 // It also labels the current model (`model=<provider>/<id>`), refreshed on every model switch.
 // After a compaction, `orch-context=orch:<role>` runs `orch epic context` (orchestrator) or `orch agent context` (worker); a script path runs that script.
+// After /new, an `orch:orchestrator` terminal runs `orch epic stop`: a new session ends orchestrator mode.
 // Its output comes back in context on the next turn, since compaction summarizes the session's state away.
 // A script that is missing or not executable is named instead.
 // @ts-nocheck
@@ -13,6 +14,29 @@ import { homedir } from "node:os";
 
 const run = (file, args, env) =>
   new Promise((resolve) => execFile(file, args, { env, timeout: 10_000 }, (error, stdout) => resolve(error ? "" : stdout)));
+
+// Resolve orch with Node filesystem checks; herdr-app mods (revive.js) lack them and probe through exec.
+const findOrch = (env) =>
+  [
+    ...env.PATH.split(":").map((dir) => `${dir || "."}/orch`),
+    `${env.HOME}/.nix-profile/bin/orch`, `/etc/profiles/per-user/${env.USER}/bin/orch`,
+  ].find((candidate) => {
+    try {
+      if (!statSync(candidate).isFile()) return false;
+      accessSync(candidate, constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+const contextLabel = async (terminal, env) => {
+  try {
+    return JSON.parse(await run("hc", ["get", terminal, "--json"], env))?.labels?.["orch-context"];
+  } catch {
+    return undefined;
+  }
+};
 
 export default function (pi) {
   const terminal = process.env.HC_TERMINAL_ID;
@@ -26,10 +50,16 @@ export default function (pi) {
     const value = runningBg.size > 0 ? `bg=${runningBg.size}` : "bg=";
     execFile("hc", ["label", terminal, value], { env }, () => {});
   };
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", (event, ctx) => {
     // Headless runs (RPC, JSON, print) inherit the terminal id from their parent; only the TUI owns the pane.
     isTui = ctx?.mode === "tui";
     if (!isTui) return;
+    // A new session ends orchestrator mode, as --off does; worker terminals are left alone.
+    const stopped = event?.reason !== "new" ? undefined : (async () => {
+      if ((await contextLabel(terminal, env)) !== "orch:orchestrator") return;
+      const orch = findOrch(env);
+      if (orch) await run(orch, ["epic", "stop"], env);
+    })();
     runningBg.clear();
     terminalBg.clear();
     labelBg();
@@ -37,12 +67,13 @@ export default function (pi) {
     try {
       id = ctx?.sessionManager?.getSessionId?.();
     } catch {
-      return;
+      return stopped;
     }
     if (typeof id === "string" && id) execFile("hc", ["label", terminal, `resume=pi --session ${id}`], { env }, (error) => {
       if (error) ctx.ui?.notify?.(`Herdr can't resume this session after a reboot: ${error.message}`, "warning");
     });
     labelModel(ctx?.model);
+    return stopped;
   });
 
   // Best effort: `model=<provider>/<id>` lets an orchestrator read this Pi's model family without the screen.
@@ -83,28 +114,10 @@ export default function (pi) {
   pi.on("before_agent_start", async () => {
     if (!compacted) return;
     compacted = false;
-    let script;
-    try {
-      script = JSON.parse(await run("hc", ["get", terminal, "--json"], env))?.labels?.["orch-context"];
-    } catch {
-      return;
-    }
+    const script = await contextLabel(terminal, env);
     if (!script) return;
     if (script === "orch:orchestrator" || script === "orch:worker") {
-      // Resolve orch with Node filesystem checks; herdr-app mods (revive.js) lack them and probe through exec.
-      const candidates = [
-        ...env.PATH.split(":").map((dir) => `${dir || "."}/orch`),
-        `${env.HOME}/.nix-profile/bin/orch`, `/etc/profiles/per-user/${env.USER}/bin/orch`,
-      ];
-      const orch = candidates.find((candidate) => {
-        try {
-          if (!statSync(candidate).isFile()) return false;
-          accessSync(candidate, constants.X_OK);
-          return true;
-        } catch {
-          return false;
-        }
-      });
+      const orch = findOrch(env);
       if (!orch) return;
       const content = (await run(orch, script === "orch:worker" ? ["agent", "context"] : ["epic", "context"], env)).trim();
       if (content) return { message: { customType: "herdr-orchestrator-state", content, display: false } };
