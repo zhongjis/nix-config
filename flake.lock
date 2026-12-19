@@ -21,11 +21,11 @@
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1797669656,
-        "narHash": "sha256-dJtcIclcj0K9+41IaHtu7SQzvcXwRiWLDYIb0vLbEYw=",
+        "lastModified": 1797671397,
+        "narHash": "sha256-f4hT9c99FnbG6zJjU9XdNb6CwKHdzdTNLSugq35/ELc=",
         "ref": "refs/heads/main",
-        "rev": "410e9d85c8fae3953395e5388fb413ddf5794593",
-        "revCount": 438,
+        "rev": "192f6f8a31e7e4cf31e9cb9ee2021f9629845a19",
+        "revCount": 439,
         "type": "git",
         "url": "ssh://git@github.com/zhongjis/agent-skills.git"
       },
@@ -1262,11 +1262,11 @@
         "systems": "systems_3"
       },
       "locked": {
-        "lastModified": 1797057412,
-        "narHash": "sha256-FQGAyt4HSLvnvmrAIXi31J7HpWqMNOp/pacGsvAnBVI=",
+        "lastModified": 1797669459,
+        "narHash": "sha256-CkjtoD46N4HKVRmqHQ7hj6t7QiftFriNHWSqjAJBFXA=",
         "owner": "numtide",
         "repo": "llm-agents.nix",
-        "rev": "725f1841527ea984f01c5f35723cb623bd9263ab",
+        "rev": "fe23bbbc3df0bccf203d3ed8117749e563c7956b",
         "type": "github"
       },
       "original": {
