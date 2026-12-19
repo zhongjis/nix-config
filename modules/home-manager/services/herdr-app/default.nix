@@ -225,6 +225,7 @@ in {
       panda-pane = "${./mods}/panda-pane";
       # Herdr's `workspace-chrome` footer (Settings, Add machine) with centered icons on the collapsed rail.
       panda-chrome = ./mods/panda-chrome;
+      panda-toast = ./mods/panda-toast;
       # Floating: counts per review scope for panda-tabs' badge, opens them in hunk beside the agent, sends hunk notes to the tab's agent.
       hunk-review = ./mods/hunk-review;
       # herdr.dev/mods/herdrdev/tmux-prefix
