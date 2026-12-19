@@ -3,16 +3,16 @@
   lib,
 }: let
   pname = "lark";
-  version = "8.0.18";
+  version = "8.4.24";
 
   srcs = {
     x86_64-linux = {
-      url = "https://lf16-larkversion.larksuitecdn.com/obj/lark-version-sg/4c647c08/Lark-linux_x64-${version}.deb";
-      sha256 = "sha256-0WFobFrlLWmaFI12QxCGn1XTyoZtV6fiSWOq+oC2ejw=";
+      url = "https://lf16-larkversion.larksuitecdn.com/obj/lark-version-sg/8afab53b/Lark-linux_x64-${version}.deb";
+      sha256 = "sha256-KUwt21e7j0Hfs5ALVqJJt7m64ALkUOSiXyOvZucToX0=";
     };
     aarch64-linux = {
-      url = "https://lf16-larkversion.larksuitecdn.com/obj/lark-version-sg/25ef09d6/Lark-linux_arm64-${version}.deb";
-      sha256 = "sha256-LT3UrFsNMPCg0/Ylf6aiggMDBle98ReqV5iAZbj6buw=";
+      url = "https://lf16-larkversion.larksuitecdn.com/obj/lark-version-sg/d8dd10ff/Lark-linux_arm64-${version}.deb";
+      sha256 = "sha256-GwUkTU8KBleEWGH7EIrZwvY7qPOIury65Ila+VaB5PQ=";
     };
   };
 
