@@ -18,7 +18,7 @@
     (builtins.readFile nvfModule));
 in {
   imports = [
-    ../../shared/stylix_common.nix
+    ../../shared/stylix-common.nix
     {
       disabledModules = [neovimModule];
       imports = [

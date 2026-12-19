@@ -1,6 +1,6 @@
 {inputs, ...}: {
   imports = [
-    ../../shared/stylix_common.nix
+    ../../shared/stylix-common.nix
     inputs.stylix.nixosModules.stylix
   ];
   stylix.targets = {
