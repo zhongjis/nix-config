@@ -14,7 +14,7 @@
   skillsOf = agent: lib.filterAttrs (name: _: lib.hasPrefix "plannotator" name) config.programs.${agent}.skills;
   fromSource = variant: names: lib.genAttrs names (name: "${package.src}/apps/skills/${variant}/${name}");
   withLast = ["plannotator-annotate" "plannotator-last" "plannotator-review"];
-  # `plannotator last` cannot read the session logs of Pi or Antigravity CLI.
+  # `plannotator last` cannot read the session logs of Antigravity CLI.
   withoutLast = ["plannotator-annotate" "plannotator-review"];
 in {
   testPackageInstalled = {
@@ -28,16 +28,21 @@ in {
       codex = fromSource "core" withLast;
       "github-copilot-cli" = fromSource "core" withLast;
       "antigravity-cli" = fromSource "core" withoutLast;
-      pi = fromSource "core" withoutLast;
+      pi = {};
     };
   };
   testSkillFilesExistInSource = {
     expr = lib.filter (path: !builtins.pathExists "${path}/SKILL.md") (lib.concatMap (agent: builtins.attrValues (skillsOf agent)) agents);
     expected = [];
   };
-  # Pi takes plannotator from the shared package, not from a Pi package.
-  testNoPiPackage = {
+  # Pi gets the upstream extension at the llm-agents CLI's version instead of skills.
+  testPiExtension = {
     expr = lib.filter (entry: lib.hasInfix "plannotator" (builtins.toJSON entry)) config.programs.pi.settings.packages;
-    expected = [];
+    expected = [
+      {
+        source = "git:github.com/backnotprop/plannotator@v${package.version}";
+        extensions = ["apps/pi-extension"];
+      }
+    ];
   };
 }

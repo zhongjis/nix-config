@@ -18,13 +18,23 @@
     lib.genAttrs names (name: "${cfg.package.src}/apps/skills/${variant}/${name}");
 
   # `plannotator last` reads the calling agent's session log, and knows no log
-  # format for Pi or Antigravity CLI, so those two get no plannotator-last.
+  # format for Pi or Antigravity CLI, so Antigravity CLI gets no plannotator-last.
+  # Pi instead gets the upstream extension (piExtension), whose commands
+  # replace the skills and read the message from Pi's session directly.
   agents = {
     "claude-code" = skillsFrom "claude" ["plannotator-review" "plannotator-annotate" "plannotator-last"];
     codex = skillsFrom "core" ["plannotator-review" "plannotator-annotate" "plannotator-last"];
     "github-copilot-cli" = skillsFrom "core" ["plannotator-review" "plannotator-annotate" "plannotator-last"];
     "antigravity-cli" = skillsFrom "core" ["plannotator-review" "plannotator-annotate"];
-    pi = skillsFrom "core" ["plannotator-review" "plannotator-annotate"];
+    pi = {};
+  };
+
+  # Pinned to the CLI's version. The git checkout lacks the extension's build
+  # artifacts; Pi's npmCommand wrapper (pi-config scripts/pi-package-npm.sh)
+  # builds them on install.
+  piExtension = {
+    source = "git:github.com/backnotprop/plannotator@v${cfg.package.version}";
+    extensions = ["apps/pi-extension"];
   };
 
   enabled = agent: config.programs.${agent}.plannotator.enable;
@@ -57,6 +67,9 @@ in {
         ];
 
         home.packages = [cfg.package];
+      })
+      (lib.mkIf (enabled "pi") {
+        programs.pi.settings.packages = [piExtension];
       })
     ]
     ++ lib.mapAttrsToList (agent: skills:
