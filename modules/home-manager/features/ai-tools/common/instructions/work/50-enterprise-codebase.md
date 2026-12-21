@@ -11,6 +11,12 @@ Extends the Coding Contract for shared/production code:
 1. **Read before writing.** Read 2-3 similar files first; match their naming, structure, error handling, and style — even if you'd do it differently.
 2. **Never expand scope without approval.** No refactoring, restructuring, or dependency changes beyond the immediate task (see Approval Required).
 
+## Minimal Diff
+
+- Fewest files possible. Make the smallest change that fixes the cause.
+- Ship the lazy version and question the complex request in the same response — never stall.
+- Code first. Then at most three short lines: what was skipped, when to add it.
+
 ## Format Matching
 
 **Match the EXISTING format exactly, even if it's "wrong."**
