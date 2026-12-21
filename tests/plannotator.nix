@@ -35,14 +35,9 @@ in {
     expr = lib.filter (path: !builtins.pathExists "${path}/SKILL.md") (lib.concatMap (agent: builtins.attrValues (skillsOf agent)) agents);
     expected = [];
   };
-  # Pi gets the upstream extension at the llm-agents CLI's version instead of skills.
+  # Pi gets the extension built from the llm-agents CLI's derivation, at its version.
   testPiExtension = {
-    expr = lib.filter (entry: lib.hasInfix "plannotator" (builtins.toJSON entry)) config.programs.pi.settings.packages;
-    expected = [
-      {
-        source = "git:github.com/backnotprop/plannotator@v${package.version}";
-        extensions = ["apps/pi-extension"];
-      }
-    ];
+    expr = map (entry: builtins.match ".*-plannotator-pi-extension-(.*)/apps/pi-extension" entry) (lib.filter (lib.hasInfix "plannotator") config.programs.pi.settings.packages);
+    expected = [[package.version]];
   };
 }

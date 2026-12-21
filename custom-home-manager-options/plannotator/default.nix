@@ -29,13 +29,27 @@
     pi = {};
   };
 
-  # Pinned to the CLI's version. The git checkout lacks the extension's build
-  # artifacts; Pi's npmCommand wrapper (pi-config scripts/pi-package-npm.sh)
-  # builds them on install.
-  piExtension = {
-    source = "git:github.com/backnotprop/plannotator@v${cfg.package.version}";
-    extensions = ["apps/pi-extension"];
-  };
+  # Built from the CLI's own derivation, so it shares its source, version and
+  # offline Bun dependencies. The output holds apps/pi-extension and only the
+  # node_modules store entries its runtime dependencies reach; Pi loads a local
+  # package in place and installs nothing for it.
+  # ponytail: rebuilds the whole CLI derivation (about 160 MB output) and
+  # assumes llm-agents' plannotator build layout; switch to an upstream Nix
+  # package for the extension if one appears.
+  piExtension = cfg.package.overrideAttrs (old: {
+    pname = "plannotator-pi-extension";
+    postBuild =
+      (old.postBuild or "")
+      + ''
+        bun run --cwd apps/pi-extension build
+      '';
+    installPhase = ''
+      runHook preInstall
+      bun ${./copy-pi-extension.js} $out
+      runHook postInstall
+    '';
+    doInstallCheck = false;
+  });
 
   enabled = agent: config.programs.${agent}.plannotator.enable;
 in {
@@ -69,7 +83,7 @@ in {
         home.packages = [cfg.package];
       })
       (lib.mkIf (enabled "pi") {
-        programs.pi.settings.packages = [piExtension];
+        programs.pi.settings.packages = ["${piExtension}/apps/pi-extension"];
       })
     ]
     ++ lib.mapAttrsToList (agent: skills:
