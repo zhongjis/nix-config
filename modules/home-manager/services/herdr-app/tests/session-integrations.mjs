@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const dir = join(fileURLToPath(new URL(".", import.meta.url)), "../mods/panda-focus/integrations");
 
 // A fake `hc` that records calls and answers `get` with labels; `orchestrator` labels the fake context script.
-function fixture(orchestrator) {
+function fixture(orchestrator, stubOrch = true) {
   const root = mkdtempSync(join(tmpdir(), "panda-session-"));
   const labels = orchestrator ? { "orch-context": join(root, "context.sh") } : { "orch-context": "/nonexistent" };
   writeFileSync(join(root, "labels.json"), JSON.stringify({ labels }));
@@ -23,6 +23,7 @@ function fixture(orchestrator) {
   writeFileSync(join(root, "context.sh"), `#!/bin/sh\necho "state for $HC_TERMINAL_ID"\n`);
   chmodSync(join(root, "hc"), 0o755);
   chmodSync(join(root, "context.sh"), 0o755);
+  if (stubOrch) writeFileSync(join(root, "orch"), `#!/bin/sh\nexit 0\n`, { mode: 0o755 });
   const env = { ...process.env, HC_TERMINAL_ID: "t1", HOME: root, PATH: `${root}:${process.env.PATH}` };
   return { root, env, calls: () => readFileSync(join(root, "calls"), "utf8") };
 }
@@ -57,7 +58,7 @@ test("claude: startup prints nothing, a compaction without the label too", () =>
 
 for (const role of ["orchestrator", "worker"]) for (const mode of ["path", "profile", "missing"]) {
   test(`claude and pi: orch:${role} context (${mode})`, async () => {
-    const f = fixture(false);
+    const f = fixture(false, false);
     f.env.USER = "herdr-test-nobody";
     writeFileSync(join(f.root, "labels.json"), JSON.stringify({ labels: { "orch-context": `orch:${role}` } }));
     // Keep hc and jq available while excluding any installed orch. Nix also supplies cat and sed through PATH.
@@ -331,4 +332,20 @@ echo "saved settings"
   }
   codex(f, process.pid);
   assert.deepEqual(readFileSync(join(f.root, "orch-calls"), "utf8").trim().split("\n"), ["mode resume","mode resume","mode resume"]);
+});
+
+test("Agy and Copilot resume with only the initiating harness ID and ignore nested launches", () => {
+  const f = fixture(false);
+  f.env.CODEX_THREAD_ID = "inherited";
+  writeFileSync(join(f.root, "orch"), `#!/bin/sh
+echo "$*|$ANTIGRAVITY_CONVERSATION_ID|$COPILOT_AGENT_SESSION_ID|$CODEX_THREAD_ID" >> "${f.root}/ids"
+`, { mode: 0o755 });
+  agy(f, process.pid);
+  agy(f, process.pid + 1);
+  copilot(f, { session_id: "a0b1-0e" });
+  writeFileSync(join(f.root, "labels.json"), JSON.stringify({ foreground: { pid: process.pid } }));
+  copilot(f, { session_id: "c0f1-0e" });
+  assert.deepEqual(readFileSync(join(f.root, "ids"), "utf8").trim().split("\n"), [
+    "mode resume|ff97-8260||", "mode resume||c0f1-0e|",
+  ]);
 });

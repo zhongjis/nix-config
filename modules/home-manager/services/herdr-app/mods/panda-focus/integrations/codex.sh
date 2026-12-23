@@ -27,6 +27,7 @@ hc label "$HC_TERMINAL_ID" "resume=codex --no-daemon resume $id" >/dev/null || {
 [ "${fg:-}" != "$PPID" ] || resume_report "$PPID" codex --no-daemon resume "$id"
 
 if [ "${fg:-}" = "$PPID" ]; then
-  context=$(CODEX_THREAD_ID="$id" orch mode resume 2>/dev/null) || exit 0
+  unset PI_SESSION_ID CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID COPILOT_AGENT_SESSION_ID
+  context=$(CODEX_THREAD_ID="$id" orch mode resume) || exit 0
   [ -z "$context" ] || printf '%s' "$context" | jq -Rs '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: .}}'
 fi

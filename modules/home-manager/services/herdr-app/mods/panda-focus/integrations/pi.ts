@@ -43,12 +43,14 @@ export default function (pi) {
   if (!terminal) return;
   // `hc` lives in ~/.local/bin, which a terminal's PATH may lack.
   const env = { ...process.env, PATH: `${process.env.PATH ?? ""}:${homedir()}/.local/bin` };
+  for (const key of ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "COPILOT_AGENT_SESSION_ID"]) delete env[key];
   let isTui = false;
   const runningBg = new Set();
   const terminalBg = new Set();
+  let bgWrite = Promise.resolve();
   const labelBg = () => {
     const value = runningBg.size > 0 ? `bg=${runningBg.size}` : "bg=";
-    execFile("hc", ["label", terminal, value], { env }, () => {});
+    bgWrite = bgWrite.then(() => run("hc", ["label", terminal, value], env));
   };
   let resumed = "";
   pi.on("session_start", async (event, ctx) => {
@@ -57,12 +59,13 @@ export default function (pi) {
     if (!isTui) return;
     // A new session ends orchestrator mode, as --off does; worker terminals are left alone.
     resumed = "";
-    if (event?.reason === "new" && (await contextLabel(terminal, env)) === "orch:orchestrator") {
+    if (event?.reason === "new") {
       const snapshot = await run("hc", ["get", terminal, "--json"], env);
       if (!snapshot) return;
-      if (JSON.parse(snapshot).labels?.["orch-owner"]) {
+      const labels = JSON.parse(snapshot).labels;
+      if (labels?.["orch-owner"]) {
         await run("hc", ["label", terminal, "orch-owner=", "orch-context="], env);
-      } else {
+      } else if (labels?.["orch-context"] === "orch:orchestrator") {
         const orch = findOrch(env);
         const legacy = { ...env };
         for (const key of ["PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"]) delete legacy[key];

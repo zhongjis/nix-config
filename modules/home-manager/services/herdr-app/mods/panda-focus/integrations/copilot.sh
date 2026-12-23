@@ -11,13 +11,19 @@ id=$(printf '%s' "$input" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\(
 [ -n "$id" ] || exit 0
 # `hc` lives in ~/.local/bin, which a terminal's PATH may lack.
 PATH="$PATH:$HOME/.local/bin"
+. "$(dirname "$0")/osc7577.sh"
+owner=$(agent_pid)
+if command -v jq >/dev/null; then
+  fg=$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null | jq -r '.foreground.pid // empty' 2>/dev/null)
+  [ -z "$fg" ] || [ "$fg" = "$owner" ] || exit 0
+fi
 hc label "$HC_TERMINAL_ID" "resume=copilot --resume=$id" >/dev/null || {
   echo "Herdr can't resume this session: hc label failed" >&2
   exit 1
 }
 # The core brings it back itself (osc7577.sh) when it is the terminal's own program, not one another agent runs.
-[ -n "${OSC7577_TOKEN:-}" ] && command -v jq >/dev/null || exit 0
-. "$(dirname "$0")/osc7577.sh"
-owner=$(agent_pid)
-[ "$owner" != "$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null | jq -r '.foreground.pid // empty' 2>/dev/null)" ] ||
-  resume_report "$owner" copilot "--resume=$id"
+[ "${fg:-}" = "$owner" ] || exit 0
+resume_report "$owner" copilot "--resume=$id"
+unset PI_SESSION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID
+context=$(COPILOT_AGENT_SESSION_ID="$id" orch mode resume) || exit 0
+[ -z "$context" ] || printf '%s' "$context" | jq -Rs '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: .}}'

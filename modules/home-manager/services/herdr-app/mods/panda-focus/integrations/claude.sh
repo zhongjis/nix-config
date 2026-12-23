@@ -14,6 +14,7 @@ id=$(printf '%s' "$input" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\(
 [ -n "$id" ] || exit 0
 # `hc` lives in ~/.local/bin, which a terminal's PATH may lack.
 PATH="$PATH:$HOME/.local/bin"
+unset CODEX_THREAD_ID PI_SESSION_ID ANTIGRAVITY_CONVERSATION_ID COPILOT_AGENT_SESSION_ID
 if command -v jq >/dev/null; then
   previous=$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null)
   owner=$(printf '%s' "$previous" | jq -r '.labels["orch-owner"] // empty' 2>/dev/null)
@@ -50,7 +51,7 @@ model=$(printf '%s' "$input" | jq -r '.model | if type == "string" then . elif t
 export CLAUDE_CODE_SESSION_ID="$id"
 case "$input" in
   *'"source"'*'"resume"'*)
-    context=$(orch mode resume 2>/dev/null) || exit 0
+    context=$(orch mode resume) || exit 0
     [ -z "$context" ] || printf '%s' "$context" | jq -Rs '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: .}}'
     exit 0 ;;
 esac
