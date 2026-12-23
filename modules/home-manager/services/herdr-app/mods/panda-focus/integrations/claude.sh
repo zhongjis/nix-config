@@ -14,6 +14,19 @@ id=$(printf '%s' "$input" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\(
 [ -n "$id" ] || exit 0
 # `hc` lives in ~/.local/bin, which a terminal's PATH may lack.
 PATH="$PATH:$HOME/.local/bin"
+if command -v jq >/dev/null; then
+  previous=$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null)
+  owner=$(printf '%s' "$previous" | jq -r '.labels["orch-owner"] // empty' 2>/dev/null)
+  case "$input" in
+    *'"source"'*'"clear"'*)
+      if [ -n "$owner" ]; then
+        hc label "$HC_TERMINAL_ID" orch-owner= orch-context= >/dev/null || exit 1
+      elif [ "$(printf '%s' "$previous" | jq -r '.labels["orch-context"] // empty')" = orch:orchestrator ]; then
+        (unset CODEX_THREAD_ID PI_SESSION_ID CLAUDE_CODE_SESSION_ID; orch epic stop) >/dev/null 2>&1 || :
+      fi
+      ;;
+  esac
+fi
 hc label "$HC_TERMINAL_ID" "resume=claude --resume $id" >/dev/null || {
   echo "Herdr can't resume this session after a reboot: hc label failed" >&2
   exit 1
@@ -34,7 +47,14 @@ fi
 # mid-session fires no SessionStart, so the label holds the model the session started or resumed with.
 model=$(printf '%s' "$input" | jq -r '.model | if type == "string" then . elif type == "object" then (.id // empty) else empty end' 2>/dev/null)
 [ -z "$model" ] || hc label "$HC_TERMINAL_ID" "model=$model" >/dev/null 2>&1 || :
-case "$input" in *'"source"'*'"compact"'*) source=compact ;; *'"source"'*'"clear"'*) source=clear ;; *) exit 0 ;; esac
+export CLAUDE_CODE_SESSION_ID="$id"
+case "$input" in
+  *'"source"'*'"resume"'*)
+    context=$(orch mode resume 2>/dev/null) || exit 0
+    [ -z "$context" ] || printf '%s' "$context" | jq -Rs '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: .}}'
+    exit 0 ;;
+esac
+case "$input" in *'"source"'*'"compact"'*) source=compact ;; *) exit 0 ;; esac
 script=$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null | jq -r '.labels["orch-context"] // empty' 2>/dev/null)
 [ -n "$script" ] || exit 0
 # /clear ends orchestrator mode, as --off does; it leaves worker terminals alone.
@@ -47,7 +67,6 @@ if [ "$script" = orch:orchestrator ] || [ "$script" = orch:worker ]; then
     [ -f "$candidate" ] && [ -x "$candidate" ] && orch=$candidate
   done
   [ -n "$orch" ] || exit 0
-  if [ "$source" = clear ]; then "$orch" epic stop >/dev/null 2>&1; exit 0; fi
   if [ "$script" = orch:worker ]; then context=$("$orch" agent context 2>/dev/null) || exit 0
   else context=$("$orch" epic context 2>/dev/null) || exit 0
   fi

@@ -118,7 +118,7 @@ for (const role of ["orchestrator", "worker"]) {
     } finally {
       process.env = saved;
     }
-    assert.deepEqual(orchCalls(), role === "orchestrator" ? ["epic stop", "epic stop"] : []);
+    assert.deepEqual(orchCalls(), role === "orchestrator" ? ["epic stop", "epic stop", "mode resume"] : []);
     // The resume label is written in the background; a new session still gets it.
     for (let i = 0; i < 50 && !/resume=pi --session s-2/.test(f.calls()); i++) await new Promise((r) => setTimeout(r, 40));
     assert.match(f.calls(), /label t1 resume=pi --session s-2/);
@@ -303,4 +303,32 @@ test("osc7577: reports are signed as herdr-core checks them (its published test 
     { env: { ...process.env, OSC7577_TOKEN: "dummy-token-replace-me" } }).toString();
   assert.equal(out, "\x1b]7577;pid=74877:time=1795543200:argv=bnZpbQ==,LVM=,L2hvbWUvdXNlci8ubG9jYWwvc3RhdGUvbnZpbS9zZXNzaW9ucy84ZjJjMWQudmlt"
     + ":mac=9dbb99bfb856749a87563839d7ce9062818d78cf25909db93f309e0cd3b1909b\x1b\\");
+});
+
+test("a new conversation detaches the old owner and resume restores settings without dispatch", async () => {
+  const f = fixture(false);
+  writeFileSync(join(f.root, "labels.json"), JSON.stringify({ labels: { "orch-context": "orch:orchestrator", "orch-owner": "conv-old" } }));
+  writeFileSync(join(f.root, "orch"), `#!/bin/sh
+echo "$*" >> "${f.root}/orch-calls"
+echo "saved settings"
+`, { mode: 0o755 });
+  assert.equal(claude(f, "clear"), "");
+  assert.match(f.calls(), /orch-owner= orch-context=/);
+  assert.equal(JSON.parse(claude(f, "resume")).hookSpecificOutput.additionalContext, "saved settings");
+  const saved = { ...process.env };
+  Object.assign(process.env, f.env);
+  const handlers = {};
+  try {
+    const { default: init } = await import(`${pathToFileURL(join(dir, "pi.ts")).href}?conversation`);
+    init({ on: (name, fn) => { handlers[name] = fn; } });
+    const ctx = { mode: "tui", sessionManager: { getSessionId: () => "s-new" } };
+    await handlers.session_start({ reason: "new" }, ctx);
+    await handlers.session_start({ reason: "resume" }, ctx);
+    assert.equal((await handlers.before_agent_start()).message.content, "saved settings");
+    assert.equal(await handlers.before_agent_start(), undefined);
+  } finally {
+    process.env = saved;
+  }
+  codex(f, process.pid);
+  assert.deepEqual(readFileSync(join(f.root, "orch-calls"), "utf8").trim().split("\n"), ["mode resume","mode resume","mode resume"]);
 });

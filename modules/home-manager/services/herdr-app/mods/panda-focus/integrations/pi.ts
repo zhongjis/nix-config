@@ -50,16 +50,25 @@ export default function (pi) {
     const value = runningBg.size > 0 ? `bg=${runningBg.size}` : "bg=";
     execFile("hc", ["label", terminal, value], { env }, () => {});
   };
-  pi.on("session_start", (event, ctx) => {
+  let resumed = "";
+  pi.on("session_start", async (event, ctx) => {
     // Headless runs (RPC, JSON, print) inherit the terminal id from their parent; only the TUI owns the pane.
     isTui = ctx?.mode === "tui";
     if (!isTui) return;
     // A new session ends orchestrator mode, as --off does; worker terminals are left alone.
-    const stopped = event?.reason !== "new" ? undefined : (async () => {
-      if ((await contextLabel(terminal, env)) !== "orch:orchestrator") return;
-      const orch = findOrch(env);
-      if (orch) await run(orch, ["epic", "stop"], env);
-    })();
+    resumed = "";
+    if (event?.reason === "new" && (await contextLabel(terminal, env)) === "orch:orchestrator") {
+      const snapshot = await run("hc", ["get", terminal, "--json"], env);
+      if (!snapshot) return;
+      if (JSON.parse(snapshot).labels?.["orch-owner"]) {
+        await run("hc", ["label", terminal, "orch-owner=", "orch-context="], env);
+      } else {
+        const orch = findOrch(env);
+        const legacy = { ...env };
+        for (const key of ["PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"]) delete legacy[key];
+        if (orch) await run(orch, ["epic", "stop"], legacy);
+      }
+    }
     runningBg.clear();
     terminalBg.clear();
     labelBg();
@@ -67,13 +76,18 @@ export default function (pi) {
     try {
       id = ctx?.sessionManager?.getSessionId?.();
     } catch {
-      return stopped;
+      return;
     }
-    if (typeof id === "string" && id) execFile("hc", ["label", terminal, `resume=pi --session ${id}`], { env }, (error) => {
-      if (error) ctx.ui?.notify?.(`Herdr can't resume this session after a reboot: ${error.message}`, "warning");
-    });
     labelModel(ctx?.model);
-    return stopped;
+    if (typeof id !== "string" || !id) return;
+    env.PI_SESSION_ID = id;
+    const labeled = await new Promise(resolve => execFile("hc", ["label", terminal, `resume=pi --session ${id}`], { env }, error => resolve(!error)));
+    if (!labeled) {
+      ctx.ui?.notify?.("Herdr can't resume this session after a reboot: hc label failed", "warning");
+      return;
+    }
+    const orch = findOrch(env);
+    if (orch && event?.reason !== "new" && (await contextLabel(terminal, env)) !== "orch:worker") resumed = (await run(orch, ["mode", "resume"], env)).trim();
   });
 
   // Best effort: `model=<provider>/<id>` lets an orchestrator read this Pi's model family without the screen.
@@ -112,6 +126,12 @@ export default function (pi) {
     compacted = true;
   });
   pi.on("before_agent_start", async () => {
+    if (resumed && !compacted) {
+      const content = resumed;
+      resumed = "";
+      return { message: { customType: "herdr-orchestrator-state", content, display: false } };
+    }
+    resumed = "";
     if (!compacted) return;
     compacted = false;
     const script = await contextLabel(terminal, env);

@@ -26,6 +26,7 @@ import { namer, termName } from "./name.js";
 import { agentWord, took, ago, turnWord, reasonWord } from "./words.js";
 import { Clock } from "./clock.js";
 import { sourceLabel } from "./tasks.js";
+import { ownerOf } from "./tree.js";
 import { beadsDir, loadSession, liveHold, statusMs } from "./bd.js";
 import { revive } from "./revive.js";
 import {
@@ -194,7 +195,7 @@ export default class Fleet extends View {
       const before = this.data.get(address);
       try {
         if (this.beadsDir === null) this.beadsDir = await beadsDir();
-        const { session, extra } = await loadSession(address, this.beadsDir);
+        const { session, extra } = await loadSession(ownerOf(coreTerminals(), address), this.beadsDir);
         this.data.set(address, { session, extra, error: null, at: Date.now(), startedAt });
       } catch (e) {
         this.data.set(address, { session: before?.session ?? null, extra: before?.extra ?? 0, at: before?.at ?? 0,
