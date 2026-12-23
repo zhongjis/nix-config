@@ -15,6 +15,11 @@ id=$(printf '%s' "$input" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\(
 # `hc` lives in ~/.local/bin, which a terminal's PATH may lack.
 PATH="$PATH:$HOME/.local/bin"
 unset CODEX_THREAD_ID PI_SESSION_ID ANTIGRAVITY_CONVERSATION_ID COPILOT_AGENT_SESSION_ID
+hc label "$HC_TERMINAL_ID" "resume=claude --resume $id" >/dev/null || {
+  echo "Herdr can't resume this session after a reboot: hc label failed" >&2
+  exit 1
+}
+
 if command -v jq >/dev/null; then
   previous=$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null)
   owner=$(printf '%s' "$previous" | jq -r '.labels["orch-owner"] // empty' 2>/dev/null)
@@ -28,11 +33,6 @@ if command -v jq >/dev/null; then
       ;;
   esac
 fi
-hc label "$HC_TERMINAL_ID" "resume=claude --resume $id" >/dev/null || {
-  echo "Herdr can't resume this session after a reboot: hc label failed" >&2
-  exit 1
-}
-
 # Best effort from here: a missing jq or label only loses the reminder; a label naming a missing script says so.
 command -v jq >/dev/null || exit 0
 # The core brings this Claude back itself (osc7577.sh) when it is the terminal's own program, not a `claude -p`

@@ -349,3 +349,12 @@ echo "$*|$ANTIGRAVITY_CONVERSATION_ID|$COPILOT_AGENT_SESSION_ID|$CODEX_THREAD_ID
     "mode resume|ff97-8260||", "mode resume||c0f1-0e|",
   ]);
 });
+
+test("Claude clear always saves the new resume command even when orch cannot release the old route", () => {
+  const f = fixture(false);
+  writeFileSync(join(f.root, "labels.json"), JSON.stringify({ labels: { "orch-owner": "conv-old" } }));
+  writeFileSync(join(f.root, "orch"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  assert.throws(() => claude(f, "clear"), { status: 1 });
+  assert.match(f.calls(), /label t1 resume=claude --resume abc-123/);
+  assert.doesNotMatch(f.calls(), /orch-owner=/);
+});
