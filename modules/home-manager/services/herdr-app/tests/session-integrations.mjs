@@ -314,7 +314,7 @@ echo "$*" >> "${f.root}/orch-calls"
 echo "saved settings"
 `, { mode: 0o755 });
   assert.equal(claude(f, "clear"), "");
-  assert.match(f.calls(), /orch-owner= orch-context=/);
+  assert.equal(readFileSync(join(f.root, "orch-calls"), "utf8").trim(), "mode resume");
   assert.equal(JSON.parse(claude(f, "resume")).hookSpecificOutput.additionalContext, "saved settings");
   const saved = { ...process.env };
   Object.assign(process.env, f.env);
@@ -331,7 +331,7 @@ echo "saved settings"
     process.env = saved;
   }
   codex(f, process.pid);
-  assert.deepEqual(readFileSync(join(f.root, "orch-calls"), "utf8").trim().split("\n"), ["mode resume","mode resume","mode resume"]);
+  assert.deepEqual(readFileSync(join(f.root, "orch-calls"), "utf8").trim().split("\n"), Array(5).fill("mode resume"));
 });
 
 test("Agy and Copilot resume with only the initiating harness ID and ignore nested launches", () => {

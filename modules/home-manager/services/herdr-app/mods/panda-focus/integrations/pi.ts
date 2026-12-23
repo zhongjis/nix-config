@@ -59,12 +59,13 @@ export default function (pi) {
     if (!isTui) return;
     // A new session ends orchestrator mode, as --off does; worker terminals are left alone.
     resumed = "";
+    let switchOwner = false;
     if (event?.reason === "new") {
       const snapshot = await run("hc", ["get", terminal, "--json"], env);
       if (!snapshot) return;
       const labels = JSON.parse(snapshot).labels;
       if (labels?.["orch-owner"]) {
-        await run("hc", ["label", terminal, "orch-owner=", "orch-context="], env);
+        switchOwner = true;
       } else if (labels?.["orch-context"] === "orch:orchestrator") {
         const orch = findOrch(env);
         const legacy = { ...env };
@@ -90,7 +91,10 @@ export default function (pi) {
       return;
     }
     const orch = findOrch(env);
-    if (orch && event?.reason !== "new" && (await contextLabel(terminal, env)) !== "orch:worker") resumed = (await run(orch, ["mode", "resume"], env)).trim();
+    if (orch && (switchOwner || event?.reason !== "new") && (await contextLabel(terminal, env)) !== "orch:worker") {
+      const content = await run(orch, ["mode", "resume"], env);
+      if (!switchOwner) resumed = content.trim();
+    }
   });
 
   // Best effort: `model=<provider>/<id>` lets an orchestrator read this Pi's model family without the screen.

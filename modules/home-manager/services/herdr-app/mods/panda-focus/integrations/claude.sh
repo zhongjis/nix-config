@@ -21,7 +21,7 @@ if command -v jq >/dev/null; then
   case "$input" in
     *'"source"'*'"clear"'*)
       if [ -n "$owner" ]; then
-        hc label "$HC_TERMINAL_ID" orch-owner= orch-context= >/dev/null || exit 1
+        CLAUDE_CODE_SESSION_ID="$id" orch mode resume >/dev/null || exit 1
       elif [ "$(printf '%s' "$previous" | jq -r '.labels["orch-context"] // empty')" = orch:orchestrator ]; then
         (unset CODEX_THREAD_ID PI_SESSION_ID CLAUDE_CODE_SESSION_ID; orch epic stop) >/dev/null 2>&1 || :
       fi
