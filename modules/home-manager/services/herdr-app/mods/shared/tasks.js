@@ -53,6 +53,8 @@
 //                                waitsOn: [{ id, key, status }] prerequisites ("blocks") not closed;
 //                                blocks: [{ id, key }] tasks that wait on this one; slotWait: boolean;
 //                                turn: turnOf(task).
+//   eventsFor(comments)          eventsOf(comments), parsed once per list object; knownEvents(comments, events) stores the
+//                                answer for a list whose events the caller already has, and returns the list.
 //   turnOf(task)                 "done" (settled) | "you" (hold needs-user) | "orch" (any other hold) | "worker"
 //                                (worker working) | "orch" (worker blocked at a prompt, or merged) | "waiting"
 //                                (waitsOn) | "slot" (slotWait)
@@ -170,9 +172,11 @@ const isReview = (b) => /^r-/.test(b.assignee ?? "") || /^review\b/i.test(b.titl
 // A review bead's round: "Review <task> round 2" (the skill's title), else its review_round metadata, else null.
 const roundOf = (b) => Number(/\bround (\d+)\b/i.exec(b.title ?? "")?.[1] ?? b.metadata?.review_round) || null;
 
-// Parsed events per comments list, so a render that rebuilds the rows doesn't parse them again.
+// Parsed events per comments list, so a render that rebuilds the rows doesn't parse them again. A caller that already has
+// a list's events (eventsOf's answer) says so with knownEvents.
 const parsed = new WeakMap();
-const eventsFor = (list) => {
+export const knownEvents = (list, events) => { parsed.set(list, events); return list; };
+export const eventsFor = (list) => {
   if (!Array.isArray(list)) return eventsOf(list);
   if (!parsed.has(list)) parsed.set(list, eventsOf(list));
   return parsed.get(list);

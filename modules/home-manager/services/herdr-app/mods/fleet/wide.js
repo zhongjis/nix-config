@@ -8,15 +8,20 @@
 // A redraw costs several frames, a slide none. So a move draws before it starts and after it ends, never in between.
 // Herdr stops a draw after about 50 ms of script and shows an error in its place. So a draw reads no data: jobs work the
 // list and the opened session out beforehand (job), and lines with many points are built once per session (shape).
-// Data: bd.js loadFleet (every bead, brief) for the list and loadEpic (one session whole) for the opened one; the list
-// and a live session are read again every 10 s while shown. An ended session is read once.
+// Every element is laid out again in each frame of a slide, wherever it is in the window. So few elements matter more than
+// anything else: a cell is one box with its text centered by line_height, and a mark is a box and its picture.
+// It is a view of its own (WideView): Herdr redraws a mod for every change of any agent, but not a view inside it. main.js
+// hands over what changed (take) and everything here asks for a redraw with draw().
+// Data: bd.js loadFleet (every bead, brief) for the list and loadEpic (one session whole) for the opened one. Every 10 s
+// while shown, fleetMark says whether anything changed in the database; only then the list and a live session are read
+// again, and only beads that changed are parsed. An ended session is read once.
 
-import { div, svg, image, PathBuilder } from "gpui-kit";
+import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, TextView } from "gpui-base";
 import { settings, exec } from "herdr";
 import { META, BODY, ME, mono, tint, button } from "./ui.js";
 import { agentWord, turnWord, took, ago, agoText } from "./words.js";
-import { beadsDir, bdConfig, closeEpic, epicState, loadEpic, loadFleet } from "./bd.js";
+import { beadsDir, bdConfig, closeEpic, epicState, fleetMark, loadEpic, loadFleet } from "./bd.js";
 import { Remote } from "./remote.js";
 import { collapse } from "./panel.js";
 import {
@@ -53,6 +58,11 @@ const until = (x, el) => div().absolute().left(0).top(0).h_full().w(Math.max(0, 
 // `window` is the shell's global here (it paints), not herdr's window().
 const line = (path, color) => window.paint_path(path, color).absolute().inset_0().size_full();
 
+export class WideView extends View {
+  init({ wide }) { this.wide = wide; }
+  render(cx) { return this.wide.render(cx); }
+}
+
 export class Wide {
   // host: { peek(address), focusTerm(address), reach(address), openPr(ref, cx), answer(orch, epic, bead, cx), revive(row, cx) }
   constructor(host, cx) {
@@ -67,6 +77,11 @@ export class Wide {
     this.models = new Map();
     this.jobs = new Set();
     this.data = null;
+    this.colors = null;
+    this.fed = {};
+    // The texts of the last reads (bd.js Again): of the list, and of the opened session { id, texts }.
+    this.texts = new Map();
+    this.epicTexts = null;
     this.Z = 0;
     this.row = null;
     this.view = "map";
@@ -97,36 +112,68 @@ export class Wide {
     this.scrolls = { tree: ScrollHandle.new(), text: ScrollHandle.new(), feed: ScrollHandle.new() };
     this.remote = new Remote({ token: loginVar, jiraUrl: async () => bdConfig(await this.beads(), "jira.url"), fetch: (url, options) => fetch(url, options) });
     this.keys = cx.focus_handle();
+    this.entity = cx.new(WideView, { wide: this });
+  }
+
+  draw(cx) { cx.notify(this.entity); }
+
+  // What the window shows of live agents, from main.js's render, which may not redraw: a changed look or state is drawn
+  // next, an agent's changed words within a second and only where they show. look: colors, zoom and font.
+  take(cx, colors, data, { look, words }) {
+    const old = this.fed;
+    this.colors = colors;
+    this.data = data;
+    this.fed = { look, sig: data.sig, words };
+    if (old.look !== look || old.sig !== data.sig) cx.timer.after(0, (cx) => this.draw(cx));
+    else if (old.words !== words && this.Z > 0 && this.live?.has(this.row)) this.job("words", cx, FRESH, (_v, cx) => this.draw(cx));
   }
 
   // ----- data ------------------------------------------------------------------------------------------------------
 
   async beads() { return (this.dir ??= await beadsDir()); }
 
-  // Reads the list again, and the opened session with it while it is live. One read at a time.
+  // Reads the list again if anything changed, and the opened session with it while it is live. One read at a time.
   refresh(cx) {
     if (this.reading) return;
     this.reading = true;
     cx.spawn(async (cx) => {
-      try { this.fleet = { ...await loadFleet(await this.beads()), at: Date.now(), error: null }; } catch (e) { this.fleet = { rows: [], acts: {}, ...this.fleet, error: errorText(e) }; }
+      let changed = true;
+      try {
+        // The mark is taken before the read: a change in between shows as another mark next time.
+        const dir = await this.beads(), mark = await fleetMark(dir), old = this.fleet;
+        changed = !mark || !old || Boolean(old.error) || mark !== old.mark;
+        if (changed) {
+          const now = new Map(), got = await loadFleet(dir, { was: this.texts, now, pause: () => cx.sleep(0) });
+          this.texts = now;
+          this.fleet = { ...got, mark, at: Date.now(), error: null };
+        }
+      } catch (e) { this.fleet = { rows: [], acts: {}, ...this.fleet, error: errorText(e) }; }
       this.reading = false;
-      this.sessions(cx, true);
-      cx.notify();
+      if (changed) this.sessions(cx, true);
+      // Ages in the list are in minutes.
+      if (changed || this.drawn !== Math.floor(Date.now() / 60000)) this.draw(cx);
       if (this.Z > 0 && this.row) this.read(this.row, cx, this.live?.has(this.row));
     });
   }
 
   read(id, cx, again = false) {
-    if (!id || this.asking.has(id) || !this.fleet || (this.whole.get(id)?.session && !again)) return;
-    const epic = this.fleet.rows.find((b) => b.id === id);
+    const old = this.whole.get(id);
+    if (!id || this.asking.has(id) || !this.fleet || (old?.session && !again)) return;
+    const epic = this.fleet.rows.find((b) => b.id === id), mark = this.fleet.mark;
     if (!epic) return;
+    // Nothing new in beads: only time has passed.
+    if (old?.session && !old.error && mark && old.mark === mark) { this.whole.set(id, { ...old, at: Date.now() }); this.model(id, cx); return; }
     this.asking.add(id);
     cx.spawn(async (cx) => {
-      const before = this.whole.get(id);
-      try { this.whole.set(id, { session: await loadEpic(epic, await this.beads(), this.fleet.rows), at: Date.now() }); } catch (e) { this.whole.set(id, { ...before, error: errorText(e) }); }
+      const before = this.whole.get(id), now = new Map(), was = this.epicTexts?.id === id ? this.epicTexts.texts : new Map();
+      try {
+        const session = await loadEpic(epic, await this.beads(), this.fleet.rows, { was, now, pause: () => cx.sleep(0) });
+        this.whole.set(id, { session, mark, at: Date.now() });
+        if (this.live?.has(id)) this.epicTexts = { id, texts: now };
+      } catch (e) { this.whole.set(id, { ...before, error: errorText(e) }); }
       this.asking.delete(id);
       this.model(id, cx);
-      cx.notify();
+      this.draw(cx);
     });
   }
 
@@ -151,22 +198,22 @@ export class Wide {
     if (this.fleet && this.data && (now || !old || old.fleet !== this.fleet || old.sig !== sigOf())) this.job("list", cx, old && !now ? FRESH : 0, (_v, cx) => {
       this.listed = { fleet: this.fleet, sig: sigOf(), list: listSessions({ ...this.fleet, ...this.data }) };
       this.live = new Set(this.listed.list.filter((s) => s.live).map((s) => s.id));
-      cx.notify();
+      this.draw(cx);
     });
     return old?.list ?? [];
   }
 
   // A session's model as last built, or null before the first time.
   model(id, cx) {
-    const got = this.whole.get(id), old = this.models.get(id), stale = () => { const live = this.live?.has(id) ?? false, m = this.models.get(id); return m?.session !== this.whole.get(id).session || m.live !== live || m.sig !== (live ? this.data.sig : ""); };
+    const got = this.whole.get(id), old = this.models.get(id), stale = () => { const live = this.live?.has(id) ?? false, m = this.models.get(id), w = this.whole.get(id); return m?.session !== w.session || m.live !== live || (live && m.at !== w.at) || m.sig !== (live ? this.data.sig : ""); };
     if (got?.session && this.data && stale()) this.job(`model ${id}`, cx, old ? FRESH : 0, () => {
       const { session, at } = this.whole.get(id), data = this.data, live = this.live?.has(id) ?? false;
-      return { session, live, sig: live ? data.sig : "", m: openSession({ session, terms: data.terms, listed: data.listed, hibernated: data.hibernated, live, now: live ? Math.max(at, data.now) : data.now }) };
+      return { session, at, live, sig: live ? data.sig : "", m: openSession({ session, terms: data.terms, listed: data.listed, hibernated: data.hibernated, live, now: live ? Math.max(at, data.now) : data.now }) };
     }, (made) => { made.m.at(made.m.T1); return made; }, (made) => [made, this.warm(made.m)], ([made, rest]) => { rest(); return made; }, (made, cx) => {
       this.models.set(id, made);
       // The cards come out of the row's place, also when the session arrives after the row has opened.
       if (!old && this.row === id && this.Z > 0) { this.was = { Z: this.Z, boxes: null }; this.arm(cx); }
-      cx.notify();
+      this.draw(cx);
     });
     return old?.m ?? null;
   }
@@ -185,20 +232,20 @@ export class Wide {
     if (id) this.go(1, cx);
     this.keys.focus();
     cx.timer.after(60, () => this.keys.focus());
-    cx.notify();
+    this.draw(cx);
   }
 
   // Draws what is new clear and every box where it was, then lets them go: a slide needs a start.
   arm(cx) {
     this.armed = false;
     this.arming?.cancel?.();
-    this.arming = cx.timer.after(BEAT, (cx) => { this.armed = true; this.fresh.clear(); this.busy(cx); cx.notify(); });
+    this.arming = cx.timer.after(BEAT, (cx) => { this.armed = true; this.fresh.clear(); this.busy(cx); this.draw(cx); });
   }
 
   // The one redraw at the end of a slide also shows the lines again.
   busy(cx) {
     this.moving?.cancel?.();
-    this.moving = cx.timer.after(SLIDE + 20, (cx) => { this.moving = null; this.rest = this.wants; cx.notify(); });
+    this.moving = cx.timer.after(SLIDE + 20, (cx) => { this.moving = null; this.rest = this.wants; this.draw(cx); });
   }
 
   // To a stop: 0 the list, 1 the session, 2 the bead `id`, 3 its agents large.
@@ -213,7 +260,7 @@ export class Wide {
     if (z < 2 && this.open) { this.pin = this.open; this.open = this.pick = null; }
     this.Z = z;
     this.busy(cx);
-    cx.notify();
+    this.draw(cx);
   }
 
   scrollTop(which) { this.scrolls[which] = ScrollHandle.new(); }
@@ -225,7 +272,7 @@ export class Wide {
     else if (this.Z > 0 && this.pin) this.pin = this.hover = null;
     else if (this.Z > 0) return this.go(0, cx);
     else return collapse();
-    cx.notify();
+    this.draw(cx);
   }
 
   // The wheel: up goes in. Text under the pointer scrolls instead; the agent tree hands over at its edge, to a new
@@ -275,7 +322,7 @@ export class Wide {
     if (best === this.hover) return;
     this.hover = best;
     if (best && best !== this.pin) this.pin = null;
-    cx.notify();
+    this.draw(cx);
   }
 
   // A row of the list opens. Resting on it reads its session, so opening it is instant.
@@ -283,7 +330,7 @@ export class Wide {
     this.row = id;
     this.ahead?.cancel?.();
     this.ahead = cx.timer.after(250, (cx) => { if (this.row === id) this.read(id, cx); });
-    cx.notify();
+    this.draw(cx);
   }
 
   // ----- time ------------------------------------------------------------------------------------------------------
@@ -293,7 +340,7 @@ export class Wide {
   play(cx) {
     const m = this.m;
     if (!m) return;
-    if (this.playing) { this.stop(); cx.notify(); return; }
+    if (this.playing) { this.stop(); this.draw(cx); return; }
     if (this.T === null || m.isNow(this.T)) this.T = m.un(0);
     // Two minutes a second, and a whole session in 90 seconds at most.
     const step = (cx) => {
@@ -302,11 +349,11 @@ export class Wide {
         if (x >= 1) { this.T = null; this.playing = null; } else { this.T = m.un(x); step(cx); }
         const to = m.evIndex(this.T ?? m.T1);
         if (to - from < 8) for (const e of m.events.slice(from, to)) this.fire(e, cx);
-        cx.notify();
+        this.draw(cx);
       });
     };
     step(cx);
-    cx.notify();
+    this.draw(cx);
   }
 
   // A press on the time axis or the strip moves the moment until the button is let go.
@@ -314,7 +361,7 @@ export class Wide {
     const { x0, w } = this.scrub, x = clamp((p.x - x0) / w, 0, 1);
     this.stop();
     this.T = x >= 0.999 ? null : this.m.un(x);
-    cx.notify();
+    this.draw(cx);
   }
 
   // An event as it happens: a ring on its bead, its words there, and a dot between the bead and the orchestrator.
@@ -323,7 +370,7 @@ export class Wide {
     const p = { key: `${e.at}-${e.name}-${e.task}`, e, armed: false };
     if (this.pulses.some((x) => x.key === p.key)) return;
     this.pulses.push(p);
-    cx.timer.after(BEAT, (cx) => { p.armed = true; cx.notify(); cx.timer.after(1100, (cx) => { this.pulses = this.pulses.filter((x) => x !== p); cx.notify(); }); });
+    cx.timer.after(BEAT, (cx) => { p.armed = true; this.draw(cx); cx.timer.after(1100, (cx) => { this.pulses = this.pulses.filter((x) => x !== p); this.draw(cx); }); });
   }
 
   // ----- keys ------------------------------------------------------------------------------------------------------
@@ -342,19 +389,19 @@ export class Wide {
     if (!m) return false;
     if (key === "s") this.go(0, cx);
     else if (key === "v") this.setView(this.view === "map" ? "time" : "map", cx);
-    else if (key === "d" && this.view === "time" && !this.open) { this.dep = !this.dep; cx.notify(); }
+    else if (key === "d" && this.view === "time" && !this.open) { this.dep = !this.dep; this.draw(cx); }
     else if (key === "e" && this.open && this.nav.tree) this.go(this.Z > 2 ? 2 : 3, cx);
     else if (key === "enter" && at && !this.open) this.go(2, cx, at);
     else if (key === "space") this.play(cx);
     else if (["left", "right", "up", "down"].includes(key)) {
       const i = m.order.indexOf(at);
       const to = !at ? m.order[0] : key === "left" ? m.deps[at][0] : key === "right" ? m.outs[at][0] : m.order[clamp(i + (key === "down" ? 1 : -1), 0, m.order.length - 1)];
-      if (to && this.open) this.go(this.Z, cx, to); else if (to) { this.pin = to; this.hover = null; cx.notify(); }
+      if (to && this.open) this.go(this.Z, cx, to); else if (to) { this.pin = to; this.hover = null; this.draw(cx); }
     } else return false;
     return true;
   }
 
-  setView(v, cx) { if (this.view === v) return; this.view = v; this.hover = this.pin = null; this.listing = false; this.was.Z = this.Z; this.arm(cx); this.busy(cx); cx.notify(); }
+  setView(v, cx) { if (this.view === v) return; this.view = v; this.hover = this.pin = null; this.listing = false; this.was.Z = this.Z; this.arm(cx); this.busy(cx); this.draw(cx); }
 
   // ----- small marks -----------------------------------------------------------------------------------------------
 
@@ -364,10 +411,11 @@ export class Wide {
   // An agent is its harness's logo; the outline says what kind of agent it is: color, and shape (round reviewer).
   logo(t, role, harness, state, { id = null, title = "", size = 18 } = {}) {
     const ink = this.tone(t, role), [file, color] = LOGO[harness] ?? ["icons/agent", t.muted], s = Math.round(size * 0.61), past = state === "ended" || state === "hibernated";
-    const pic = color === undefined ? image(`${file}.svg`).w(s).h(s) : svg(`${file}.svg`).size(s).text_color(color || t.foreground);
-    return div().when(Boolean(id), (el) => el.id(id).tooltip(title)).size(size).flex_none().flex().items_center().justify_center()
-      .rounded(role === "reviewer" ? size / 2 : 5).border(1.5).border_color(past ? tint(ink, "8c") : ink).bg(state === "working" ? tint(ink, "38") : t.background)
-      .child(div().when(past, (el) => el.opacity(0.6)).child(pic));
+    const pic = color === undefined ? image(`${file}.svg`).w(s).h(s) : svg(`${file}.svg`).size(s).text_color(color || t.foreground), el = div();
+    if (id) el.id(id).tooltip(title);
+    if (past) pic.opacity(0.6);
+    return el.size(size).flex_none().flex().items_center().justify_center()
+      .rounded(role === "reviewer" ? size / 2 : 5).border(1.5).border_color(past ? tint(ink, "8c") : ink).bg(state === "working" ? tint(ink, "38") : t.background).child(pic);
   }
 
   mark(t, m, a, st, id = null) {
@@ -376,15 +424,18 @@ export class Wide {
 
   // One logo per harness and kind, with a count: running if any of them runs.
   stack(t, list, id) {
-    return h_flex().gap(3).items_center().flex_none().children(list.map((g, i) => h_flex().gap(3).items_center().flex_none()
-      .child(this.logo(t, g.role, g.harness, g.state, { id: id && `${id}-${i}`, title: `${g.n > 1 ? `${plural(g.n, g.role)}, ` : ""}${HARNESS[g.harness] ?? "harness not recorded"}${g.state ? `, ${agentWord(g.state)}` : ""}` }))
-      .when(g.n > 1, (el) => el.child(div().text_size(META).text_color(t.muted).child(String(g.n))))));
+    const el = h_flex().gap(3).items_center().flex_none().text_size(META).text_color(t.muted);
+    list.forEach((g, i) => {
+      el.child(this.logo(t, g.role, g.harness, g.state, { id: id && `${id}-${i}`, title: id ? `${g.n > 1 ? `${plural(g.n, g.role)}, ` : ""}${HARNESS[g.harness] ?? "harness not recorded"}${g.state ? `, ${agentWord(g.state)}` : ""}` : "" }));
+      if (g.n > 1) el.child(String(g.n));
+    });
+    return el;
   }
 
   dot(t, x, ink, on = false) {
-    const wait = ["waiting", "queued", "slot"].includes(x.turn);
-    return div().relative().size(9).flex_none().rounded_full().when(wait, (el) => el.border(1.5).border_color(ink)).when(!wait, (el) => el.bg(ink))
-      .when(on, (el) => el.child(div().absolute().left(-4).top(-4).size(17).rounded_full().border(1.5).border_color(tint(ink, "66"))));
+    const el = div().relative().size(9).flex_none().rounded_full();
+    if (["waiting", "queued", "slot"].includes(x.turn)) el.border(1.5).border_color(ink); else el.bg(ink);
+    return !on ? el : el.child(div().absolute().left(-4).top(-4).size(17).rounded_full().border(1.5).border_color(tint(ink, "66")));
   }
 
   chip(t, m, s, id, cx0, h = 20) {
@@ -404,23 +455,25 @@ export class Wide {
     this.used.add(key);
     if (!this.here.has(key)) { this.here.add(key); this.fresh.add(key); }
     const on = !this.fresh.has(key);
-    if (!on && this.armed && !this.waking) this.waking = cx.timer.after(BEAT, (cx) => { this.waking = null; this.fresh.clear(); cx.notify(); });
+    if (!on && this.armed && !this.waking) this.waking = cx.timer.after(BEAT, (cx) => { this.waking = null; this.fresh.clear(); this.draw(cx); });
     return el.id(key).opacity(on ? full : 0).transition("opacity", ms);
   }
 
   // Lines show once the boxes rest where they are drawn to.
   settled(key, cx) {
     if (this.rest === key) return true;
-    if (this.wants !== key) { this.wants = key; this.resting?.cancel?.(); this.resting = this.moving ? null : cx.timer.after(SLIDE, (cx) => { this.rest = this.wants; cx.notify(); }); }
+    if (this.wants !== key) { this.wants = key; this.resting?.cancel?.(); this.resting = this.moving ? null : cx.timer.after(SLIDE, (cx) => { this.rest = this.wants; this.draw(cx); }); }
     return false;
   }
 
   // ----- render ----------------------------------------------------------------------------------------------------
 
-  // data: { now, terms, listed, hibernated, sig } (sig changes with anything a live session shows of its terminals)
-  render(cx, t, data) {
+  // data (take): { terms, listed, hibernated, sig } (sig changes with anything a live session shows of its terminals but
+  // their words)
+  render(cx) {
     this.used = new Set();
-    this.data = data;
+    const t = this.colors, data = this.data = { ...this.data, now: Date.now() };
+    this.drawn = Math.floor(data.now / 60000);
     this.terms = data.terms;
     this.hibernated = data.hibernated;
     if (!this.fleet && !this.reading) cx.timer.after(0, (cx) => this.refresh(cx));
@@ -434,7 +487,7 @@ export class Wide {
     // A live session's newest acts play as they land.
     if (m?.live && this.T === null) {
       const seen = this.seenAt.get(m.epic.id), last = m.events.at(-1)?.at ?? 0;
-      if (seen === undefined || last > seen) { this.seenAt.set(m.epic.id, last); if (seen !== undefined) { const news = m.events.filter((e) => e.at > seen).slice(-4); cx.timer.after(0, (cx) => { for (const e of news) this.fire(e, cx); cx.notify(); }); } }
+      if (seen === undefined || last > seen) { this.seenAt.set(m.epic.id, last); if (seen !== undefined) { const news = m.events.filter((e) => e.at > seen).slice(-4); cx.timer.after(0, (cx) => { for (const e of news) this.fire(e, cx); this.draw(cx); }); } }
     }
     const lay = this.listLayout(list, i, bodyH);
     const both = this.moving && this.listing, from = { x: 8, y: lay.top(i), w: W - 16, h: lay.base + ROOM }, rect = { x: mix(from.x, 0, z), y: mix(from.y, 0, z), w: mix(from.w, W, z), h: mix(from.h, bodyH, z) };
@@ -445,11 +498,11 @@ export class Wide {
       body.child(m ? this.session(cx, t, m, s, at, { Z, from }) : this.waiting(t, row, z));
     }
     const el = div().id("wide").relative().size_full().min_w(0).overflow_hidden().rounded(9).bg(t.canvas).text_color(t.foreground).text_size(BODY).track_focus(this.keys)
-      .on_size_change((sz, cx) => { const k = zoomOf(), w = sz.width / k, h = sz.height / k; if (Math.abs(w - this.size.w) + Math.abs(h - this.size.h) > 1) { this.size = { w, h }; cx.notify(); } })
+      .on_size_change((sz, cx) => { const k = zoomOf(), w = sz.width / k, h = sz.height / k; if (Math.abs(w - this.size.w) + Math.abs(h - this.size.h) > 1) { this.size = { w, h }; this.draw(cx); } })
       .on_mouse_move((e, cx) => this.point(e, cx))
-      .on_hover((on, cx) => { if (!on && this.hover) { this.hover = null; cx.notify(); } })
+      .on_hover((on, cx) => { if (!on && this.hover) { this.hover = null; this.draw(cx); } })
       .on_scroll_wheel((e, cx) => this.wheel(e, cx))
-      .on_window_mouse_up("left", (_e, cx) => { if (this.scrub) { this.scrub = null; cx.notify(); } })
+      .on_window_mouse_up("left", (_e, cx) => { if (this.scrub) { this.scrub = null; this.draw(cx); } })
       .on_key_down((e, cx) => { if (e.modifiers.control || e.modifiers.alt || e.modifiers.platform) return; if (this.key(e.key, cx)) cx.stop_propagation(); })
       .child(body).child(this.header(cx, t, data, list, row, m, s, at, W, z));
     for (const k of [...this.here]) if (!this.used.has(k)) this.here.delete(k);
@@ -501,10 +554,10 @@ export class Wide {
     const sure = this.confirm === row.id;
     return h_flex().flex_none().gap(8).items_center().when(this.note?.id === row.id, (e) => e.child(div().max_w(260).truncate().text_size(META).text_color(t.blocked).child(this.note?.text ?? "")))
       .child(button(t, "close-epic", this.closing ? "Closing…" : sure ? "Click again to close" : "Close epic", { h: 26, enabled: !this.closing, onClick: (cx) => {
-        if (!sure) { this.confirm = row.id; cx.timer.after(5000, (cx) => { if (this.confirm === row.id) { this.confirm = null; cx.notify(); } }); cx.notify(); return; }
+        if (!sure) { this.confirm = row.id; cx.timer.after(5000, (cx) => { if (this.confirm === row.id) { this.confirm = null; this.draw(cx); } }); this.draw(cx); return; }
         this.confirm = null;
         this.closing = true;
-        cx.notify();
+        this.draw(cx);
         cx.spawn(async (cx) => {
           try {
             const dir = await this.beads(), now = await epicState(dir, row.id);
@@ -514,7 +567,7 @@ export class Wide {
           } catch (e) { this.note = { id: row.id, text: errorText(e) }; }
           this.closing = false;
           this.refresh(cx);
-          cx.notify();
+          this.draw(cx);
         });
       } }));
   }
@@ -530,36 +583,53 @@ export class Wide {
   }
 
   list(cx, t, data, list, i, lay, W, H, z) {
-    const c = COLUMNS(W), cell = (w, right = false) => div().w(w).flex_none().min_w(0).truncate().when(right, (e) => e.text_right());
-    const line = () => h_flex().gap(c.gap).pl(12).pr(16).items_center().text_size(META);
-    const el = div().id("list").absolute().inset_0().overflow_hidden().opacity(1 - z).transition("opacity", SLIDE);
+    const c = COLUMNS(W), el = div().id("list").absolute().inset_0().overflow_hidden().opacity(1 - z).transition("opacity", SLIDE);
     if (!list.length) return el.child(div().absolute().inset_0().flex().items_center().justify_center().text_color(t.muted).child(this.listed ? "No orchestrator sessions in beads yet." : "Reading beads…"));
-    const spineX = 8 + 12 + c.day + c.gap + 4;
-    slide(el.child(slide(div().id("spine").absolute().left(spineX).top(lay.top(0) + 6).w(2).h(lay.top(list.length - 1) - lay.top(0) + 8 + (i === list.length - 1 ? ROOM : 0)).bg(t.border), SLIDE)), SLIDE);
+    // Where the columns start, in a row; the title takes what the others leave.
+    const X = { day: 12, dot: 12 + c.day + c.gap }, rw = W - 18;
+    X.title = X.dot + 9 + c.gap;
+    let right = rw - 16;
+    for (const k of ["length", "agents", "beads", "state", "repo"]) if (c[k]) { X[k] = right - c[k]; right = X[k] - c.gap; }
+    const titleW = Math.max(0, right - X.title), lh = lay.base - 2;
+    const cell = (x, w, text, h = lh) => div().absolute().left(x).top(0).w(w).h(h).line_height(`${h}px`).whitespace_nowrap().child(text);
+    const spineX = 8 + X.dot + 4;
+    el.child(slide(div().id("spine").absolute().left(spineX).top(lay.top(0) + 6).w(2).h(lay.top(list.length - 1) - lay.top(0) + 8 + (i === list.length - 1 ? ROOM : 0)).bg(t.border), SLIDE));
+    const dayOf = (s) => (s.day ??= dayName(s.from, data.now));
     list.forEach((s, k) => {
       const top = lay.top(k), on = k === i;
       if (top > H || top < -lay.base - ROOM) return;
-      const first = k === 0 || dayName(list[k - 1].from, data.now) !== dayName(s.from, data.now), ink = { live: t.working, left: t.blocked, done: t.done }[s.state.tone];
-      const row = div().id(`row-${s.id}`).absolute().left(8).top(top).w(W - 16).h(on ? lay.base + ROOM : lay.base).overflow_hidden().rounded(9).border_1().border_color(on ? t.input : "#00000000").when(on, (e) => e.bg(t.background))
-        .role("button").accessibility_label(`${s.title}, ${s.repo}, started ${dayName(s.from, data.now)} ${hm(s.from)}, ${s.state.say}, ${s.done} of ${s.beads.length} beads done`)
-        .when(on && s.beads.length > 0, (e) => e.cursor_pointer()).on_click((_e, cx) => { if (!on) this.choose(s.id, cx); if (s.beads.length) this.go(1, cx); });
+      const ink = { live: t.working, left: t.blocked, done: t.done }[s.state.tone], time = (s.time ??= hm(s.from));
+      const row = div().id(`row-${s.id}`).absolute().left(8).top(top).w(W - 16).h(on ? lay.base + ROOM : lay.base).overflow_hidden().rounded(9).border_1().border_color(on ? t.input : "#00000000").text_size(META)
+        .role("button").accessibility_label(s.label ??= `${s.title}, ${s.repo}, started ${dayOf(s)} ${time}, ${s.state.say}, ${s.done} of ${s.beads.length} beads done`)
+        .on_click((_e, cx) => { if (!on) this.choose(s.id, cx); if (s.beads.length) this.go(1, cx); });
       row.transition("top", { duration: 150, easing: "ease-out" }).transition("height", { duration: 150, easing: "ease-out" });
-      row.child(line().h(lay.base - 2)
-        .child(h_flex().w(c.day).flex_none().justify_between().child(div().font_medium().child(first ? dayName(s.from, data.now) : "")).child(div().text_color(t.muted).child(hm(s.from))))
-        .child(div().size(9).flex_none().rounded_full().when(s.state.tone === "left", (e) => e.border(1.5).border_color(ink).bg(t.canvas)).when(s.state.tone !== "left", (e) => e.bg(ink)))
-        .child(div().flex_1().min_w(0).truncate().text_size(BODY).when(on, (e) => e.font_semibold()).child(s.title))
-        .when(Boolean(c.repo), (e) => e.child(cell(c.repo).text_color(t.muted).child(s.repo)))
-        .when(Boolean(c.state), (e) => e.child(cell(c.state).text_color(s.state.tone === "done" ? t.muted : ink).child(s.state.text)))
-        .child(cell(c.beads, true).text_color(on ? t.foreground : t.muted).child(s.beads.length ? `${s.done}/${s.beads.length}` : ""))
-        .when(Boolean(c.agents), (e) => e.child(h_flex().w(c.agents).flex_none().overflow_hidden().gap(4).children(s.kinds.map((g, j) => this.logo(t, g.role, g.harness, "idle", { id: `k-${s.id}-${j}`, title: `${plural(g.n, g.role)}, ${HARNESS[g.harness] ?? "harness not recorded"}` })))))
-        .when(Boolean(c.length), (e) => e.child(cell(c.length, true).text_color(t.muted).child(length(s)))));
-      if (on) row.child(this.about(t, s).pl(12 + c.day + 9 + c.gap * 2).pr(16).pt(4));
+      if (on) { row.bg(t.background); if (s.beads.length) row.cursor_pointer(); }
+      if (k === 0 || dayOf(list[k - 1]) !== dayOf(s)) row.child(cell(X.day, c.day, dayOf(s)).font_medium());
+      row.child(cell(X.day, c.day, time).text_right().text_color(t.muted));
+      const dot = div().absolute().left(X.dot).top((lh - 9) / 2).size(9).rounded_full();
+      if (s.state.tone === "left") dot.border(1.5).border_color(ink).bg(t.canvas); else dot.bg(ink);
+      const title = cell(X.title, titleW, s.title).truncate().text_size(BODY);
+      if (on) title.font_semibold();
+      row.child(dot).child(title);
+      if (c.repo) row.child(cell(X.repo, c.repo, s.repo).truncate().text_color(t.muted));
+      if (c.state) row.child(cell(X.state, c.state, s.state.text).truncate().text_color(s.state.tone === "done" ? t.muted : ink));
+      if (s.beads.length) row.child(cell(X.beads, c.beads, `${s.done}/${s.beads.length}`).text_right().text_color(on ? t.foreground : t.muted));
+      if (c.agents) {
+        // The names of the marks: a pointer on a row opens it, so only the open one can be asked.
+        const marks = s.kinds.map((g, j) => this.logo(t, g.role, g.harness, "idle", on ? { id: `k-${s.id}-${j}`, title: `${plural(g.n, g.role)}, ${HARNESS[g.harness] ?? "harness not recorded"}` } : {}).absolute().left(j * 22 + X.agents).top((lh - 18) / 2));
+        if (marks.length * 22 - 4 <= c.agents) row.children(marks);
+        else row.child(div().absolute().left(0).top(0).w(X.agents + c.agents).h(lh).overflow_hidden().children(marks));
+      }
+      if (c.length) row.child(cell(X.length, c.length, s.took ??= length(s)).text_right().text_color(t.muted));
+      if (on) row.child(this.about(t, s).absolute().left(X.title).top(lh + 4).w(rw - X.title - 16));
       el.child(row);
     });
     // The headings lie over the rows that pan under them.
-    return el.child(line().absolute().left(8).top(0).w(W - 16).h(LANE).pr(17).bg(t.canvas).border_b_1().border_color(t.border).text_color(t.muted)
-      .child(cell(c.day, true).child("Started")).child(div().w(9).flex_none()).child(div().flex_1().min_w(0).child("Session")).when(Boolean(c.repo), (e) => e.child(cell(c.repo).child("Repo")))
-      .when(Boolean(c.state), (e) => e.child(cell(c.state).child("State"))).child(cell(c.beads, true).child("Beads")).when(Boolean(c.agents), (e) => e.child(cell(c.agents).child("Agents"))).when(Boolean(c.length), (e) => e.child(cell(c.length, true).child("Length"))));
+    const heads = div().absolute().left(8).top(0).w(W - 16).h(LANE).text_size(META).bg(t.canvas).border_b_1().border_color(t.border).text_color(t.muted), head = (k, text, end = false) => { if (c[k]) { const e = cell(X[k] + 1, c[k], text, LANE - 1); if (end) e.text_right(); heads.child(e); } };
+    head("day", "Started", true);
+    heads.child(cell(X.title + 1, titleW, "Session", LANE - 1));
+    head("repo", "Repo"); head("state", "State"); head("beads", "Beads", true); head("agents", "Agents"); head("length", "Length", true);
+    return el.child(heads);
   }
 
   // What the session is about, and nothing the columns already say.
@@ -579,11 +649,11 @@ export class Wide {
     const { W, feedW, SW, SH } = this.room(), time = this.view === "time", first = !this.armed && !this.was.boxes, z = first ? 0 : clamp(Z, 0, 1);
     const act = m.handling(at), focus = this.Z < 1 ? null : this.open ?? this.hover ?? this.pin, now = m.orchNow(at);
     const lanes = time ? laneLayout(m, SW, SH) : null;
-    let boxes = time ? lanes.boxes : mapLayout(m, SW, SH, act, focus);
     // The opened card covers the stage; with its agents large it takes all the room there is.
     const d2 = clamp(Z - 1, 0, 1), d3 = clamp(Z - 2, 0, 1), sizeOf = (d) => ({ w: Math.min(mix(900, 1240, d), SW - 24), h: Math.min(mix(770, 940, d), SH - 24) }), big = { x: SW / 2, y: SH / 2, ...sizeOf(d3) };
     const tall = focus ? Math.min(SH - 20, this.tall.get(focus) ?? 220) : 0;
-    if (!time) boxes = part(boxes, { W: SW, H: SH, focus, size: focus && { w: Math.min(PREVIEW, SW - 20), h: tall }, dock: this.open ? null : now.at });
+    const dock = this.open ? null : now.at, boxes = time ? lanes.boxes : shape(m, `boxes ${SW} ${SH} ${focus} ${tall} ${dock} ${[...act.keys()]}`, () =>
+      part(mapLayout(m, SW, SH, act, focus), { W: SW, H: SH, focus, size: focus && { w: Math.min(PREVIEW, SW - 20), h: tall }, dock }));
     this.boxes = boxes;
     const mini = z < 1 ? miniLayout(m, { x: from.x + 134, y: from.y + 30, w: from.w - 160, h: ROOM - 14 }) : null;
     const placed = !this.armed && this.was.boxes ? this.was.boxes : new Map([...boxes].map(([id, b]) => {
@@ -595,7 +665,7 @@ export class Wide {
     const still = this.settled(`${m.epic.id}|${this.view}|${this.open ? "" : focus}|${Math.round(SW)}x${Math.round(SH)}|${this.dep}|${[...act.keys()]}|${m.ids.length}|${Z}`, cx);
     const stage = div().id("stage").absolute().left(0).top(0).w(SW).h(SH).overflow_hidden();
     // A click beside the card closes it.
-    stage.on_click((_e, cx) => { if (this.open) this.go(1, cx); else if (this.pin) { this.pin = null; cx.notify(); } });
+    stage.on_click((_e, cx) => { if (this.open) this.go(1, cx); else if (this.pin) { this.pin = null; this.draw(cx); } });
     if (z >= 1 && !time) stage.child(this.wires(t, m, s, boxes, focus).id("wires").opacity(still ? (this.open ? 0.12 : 1) : 0).transition("opacity", 130));
     const wide = time ? this.columns(m, at, SW) : null;
     if (time) stage.child(this.appear(this.axis(cx, t, m, s, at, { SW, SH, lanes, wide, now, focus, still }), "axis", cx, this.open ? 0.12 : z, SLIDE));
@@ -621,13 +691,21 @@ export class Wide {
   // Dependencies leave the right side of a card and enter the left. The focused bead's links stand out.
   wires(t, m, s, boxes, focus) {
     const el = div().absolute().inset_0();
-    const curve = (a, b, width, dash) => {
-      const x1 = a.x + a.w / 2, x2 = b.x - b.w / 2, k = Math.max(24, Math.abs(x2 - x1) * 0.45), p = PathBuilder.stroke(width);
-      if (dash) p.dash_array([4, 4]);
-      return p.move_to(x1, a.y).cubic_bezier_to(x2, b.y, x1 + k, a.y, x2 - k, b.y).build();
+    // Links that look the same are one shape.
+    const draw = (edges, width, color) => {
+      for (const met of [false, true]) {
+        const p = PathBuilder.stroke(width), list = edges.filter(([a]) => (s.by[a].turn === "done") === met);
+        if (!list.length) continue;
+        if (!met) p.dash_array([4, 4]);
+        for (const [from, to] of list) {
+          const a = boxes.get(from), b = boxes.get(to), x1 = a.x + a.w / 2, x2 = b.x - b.w / 2, k = Math.max(24, Math.abs(x2 - x1) * 0.45);
+          p.move_to(x1, a.y).cubic_bezier_to(x2, b.y, x1 + k, a.y, x2 - k, b.y);
+        }
+        el.child(line(p.build(), color(met)));
+      }
     };
-    for (const [a, b] of m.edges) { const met = s.by[a].turn === "done"; el.child(line(curve(boxes.get(a), boxes.get(b), 1.25, !met), tint(met ? t.done : t.muted, focus ? "21" : met ? "80" : "8c"))); }
-    if (focus && !this.open) for (const [a, b] of [...m.deps[focus].map((d) => [d, focus]), ...m.outs[focus].map((o) => [focus, o])]) { const met = s.by[a].turn === "done"; el.child(line(curve(boxes.get(a), boxes.get(b), 2, !met), tint(met ? t.done : t.foreground, "f2"))); }
+    draw(m.edges, 1.25, (met) => tint(met ? t.done : t.muted, focus ? "21" : met ? "80" : "8c"));
+    if (focus && !this.open) draw([...m.deps[focus].map((d) => [d, focus]), ...m.outs[focus].map((o) => [focus, o])], 2, (met) => tint(met ? t.done : t.foreground, "f2"));
     return el;
   }
 
@@ -679,7 +757,7 @@ export class Wide {
         .children(left.slice(0, 3).map((d) => this.chip(t, m, s, d, `pv-${label}`))).when(left.length > 3, (e) => e.child(`${left.length - 3} more`)).when(met > 0, (e) => e.child(left.length ? `${met} done` : `Nothing now, ${met} done`)));
     };
     return v_flex().w(W).px(16).pt(14).pb(16)
-      .on_size_change((sz, cx) => { const h = Math.ceil(sz.height / zoomOf()) + 2; if (Math.abs((this.tall.get(id) ?? 0) - h) > 1) { this.tall.set(id, h); cx.notify(); } })
+      .on_size_change((sz, cx) => { const h = Math.ceil(sz.height / zoomOf()) + 2; if (Math.abs((this.tall.get(id) ?? 0) - h) > 1) { this.tall.set(id, h); this.draw(cx); } })
       .child(h_flex().gap(8).items_center().text_size(META).child(this.dot(t, x, act ? this.tone(t, act) : ink, Boolean(act))).child(div().font_semibold().child(m.key[id])).child(cut(turnWord(x)).flex_1().text_color(ink)).when(Boolean(pr), (e) => e.child(div().flex_none().text_color(t.muted).child(`PR #${pr}`))))
       .child(div().mt(8).text_size(15).line_height("20px").font_semibold().child(x.title))
       .when(Boolean(say), (e) => e.child(div().mt(4).max_h(34).overflow_hidden().text_size(META).line_height("17px").text_color(t.muted).child(say)))
@@ -689,7 +767,7 @@ export class Wide {
   }
 
   // What an agent says of itself now (its terminal's own status line).
-  said(m, a) { const k = m.live ? m.term(a) : null; return k?.report?.msg ?? (typeof k?.status === "object" ? k.status?.msg : "") ?? ""; }
+  said(m, a) { const at = m.live ? m.term(a)?.address : null, k = at ? this.terms.find((x) => x.address === at) : null; return k?.report?.msg ?? (typeof k?.status === "object" ? k.status?.msg : "") ?? ""; }
 
   // ----- shapes that take long to build ------------------------------------------------------------------------------
 
@@ -766,7 +844,7 @@ export class Wide {
     if (wide.fan) el.child(this.appear(this.branches(t, m, s, lanes, wide, focus), `branches-${m.epic.id}`, cx).opacity(still ? 1 : 0).transition("opacity", 130));
     const px = X(at);
     el.child(slide(bar(px - 0.75, 4, 1.5, foot - 4, t.accent).id("playhead"), this.playing ? TICK : 1)).child(slide(div().id("playhead-top").absolute().left(px - 4).top(2).size(8).rounded_full().bg(t.accent), this.playing ? TICK : 1));
-    if (this.Z === 1 && wide.can) el.child(div().absolute().left(5).top(2).child(this.iconButton(t, "dep", "branch", this.dep ? "Hide dependencies (d)" : "Show dependencies (d)", this.dep, (cx) => { this.dep = !this.dep; cx.notify(); })));
+    if (this.Z === 1 && wide.can) el.child(div().absolute().left(5).top(2).child(this.iconButton(t, "dep", "branch", this.dep ? "Hide dependencies (d)" : "Show dependencies (d)", this.dep, (cx) => { this.dep = !this.dep; this.draw(cx); })));
     return el.child(div().id("axis-grab").absolute().left(x0 - 6).top(0).w(w + 22).h(AXIS - 2).cursor_ew_resize().on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.scrub = { x0, w }; this.scrubTo({ x: x0 - 6 + (e.local_position?.x ?? 0) / zoomOf() }, cx); }));
   }
 
@@ -774,12 +852,15 @@ export class Wide {
 
   // One row's label: dot, key, title and agents, in the columns every row shares.
   lab(t, m, wide, { y, h, id, dot, x, key, title, work, rest, on = false }) {
-    const el = div().absolute().left(0).top(y).w(wide.x0).h(h), kx = wide.dots + 14, move = (e, name) => e.id(`${name}-${id}`).transition("left", { duration: SLIDE, easing: "ease-out" });
-    const at = (left, w) => h_flex().absolute().left(left).top(0).h(h - 1).items_center().when(Boolean(w), (e) => e.w(w));
-    el.child(move(at(x).child(dot), "d")).child(move(at(kx, wide.key), "k").child(cut(key).font_semibold()));
+    const el = div().absolute().left(0).top(y).w(wide.x0).h(h), kx = wide.dots + 14, move = (e, name, left) => e.absolute().left(left).id(`${name}-${id}`).transition("left", { duration: SLIDE, easing: "ease-out" });
+    const words = (text, w) => div().top(0).w(w).h(h - 1).line_height(`${h - 1}px`).truncate().child(text);
+    el.child(move(dot, "d", x).top((h - 10) / 2)).child(move(words(key, wide.key).font_semibold(), "k", kx));
     if (wide.slim) return el;
-    return el.child(move(at(kx + wide.key + 12, wide.title), "t").child(cut(title).text_color(on ? t.foreground : t.muted)))
-      .child(move(at(kx + wide.key + 12 + wide.title + 14, wide.agents), "a").child(h_flex().w(wide.work).flex_none().child(work ?? div())).when(Boolean(rest), (e) => e.child(rest)));
+    el.child(move(words(title, wide.title).text_color(on ? t.foreground : t.muted), "t", kx + wide.key + 12));
+    const agents = move(h_flex().top(0).h(h - 1).w(wide.agents).items_center(), "a", kx + wide.key + 12 + wide.title + 14);
+    if (work) agents.child(h_flex().w(wide.work).flex_none().child(work));
+    if (rest) agents.child(work ? rest : div().ml(wide.work).child(rest));
+    return el.child(agents);
   }
 
   branches(t, m, s, lanes, wide, focus) {
@@ -800,7 +881,7 @@ export class Wide {
     const inside = this.appear(div().absolute().left(0).top(0).w(SW).h(lh), `lane-${id}`, cx);
     inside.child(div().absolute().left(0).top(lh - 1).w(SW).h(1).bg(t.border));
     inside.child(this.lab(t, m, wide, { y: 0, h: lh, id, on, dot: this.dot(t, x, hue ?? ink, Boolean(hue)), x: this.laneX(m, id, wide), key: m.key[id], title: x.title,
-      work: this.stack(t, marks(m, list.filter((a) => a.role === "worker"), at), `lw-${id}`), rest: this.stack(t, marks(m, list.filter((a) => a.role !== "worker"), at), `lr-${id}`) }));
+      work: list.some((a) => a.role === "worker") ? this.stack(t, marks(m, list.filter((a) => a.role === "worker"), at), `lw-${id}`) : null, rest: list.some((a) => a.role !== "worker") ? this.stack(t, marks(m, list.filter((a) => a.role !== "worker"), at), `lr-${id}`) : null }));
     this.trace(inside, t, m, id, at, wide.X, lh);
     if (run.length) inside.child(h_flex().absolute().left(px - 9).top((lh - 1) / 2 - 9).gap(3).children(run.map((a) => this.mark(t, m, a, "working"))));
     else if (wait.length && !slim) {
@@ -871,7 +952,7 @@ export class Wide {
     const words = (one, two) => v_flex().absolute().top(27).line_height("18px").text_size(META).child(one).child(two), track = div().absolute().left(L).top(26).w(w).h(38), el = div().flex_none().relative().w(IW).h(74).rounded(10).bg(t.canvas);
     let ld = "";
     for (const f of [0, 0.25, 0.5, 0.75]) { const x = m.un(a + f * (b - a)), d = day(x), text = d === ld ? hm(x) : `${d} ${hm(x)}`; ld = d; el.child(div().absolute().left(L + f * w).top(8).h(56).pl(7).border_l_1().border_color(t.border).text_size(META).line_height("17px").text_color(t.muted).child(w > 420 || f === 0 || f === 0.5 ? text : "")); }
-    this.trace(track, t, m, id, at, X, 38, (x, cx) => { this.pick = this.pick === x.id ? null : x.id; if (this.pick) this.tab = "activity"; cx.notify(); });
+    this.trace(track, t, m, id, at, X, 38, (x, cx) => { this.pick = this.pick === x.id ? null : x.id; if (this.pick) this.tab = "activity"; this.draw(cx); });
     return el.child(words("Worker", "Reviews").left(14)).child(track).child(words(took(0, sum("worker")), rv ? took(0, rv) : "None").right(14).items_end());
   }
 
@@ -890,8 +971,8 @@ export class Wide {
       if (!list.length) body.child(div().text_color(t.muted).child("No activity yet."));
     }
     return v_flex().min_h(0).gap(10).child(h_flex().h(28).flex_none().gap(10).items_center().child(h_flex().flex_none().p(2).gap(2).rounded(8).bg(t.canvas).children([["details", "Details"], ["activity", "Activity"]].map(([k, word]) => div().id(`tab-${k}`).h(24).px(12).flex().items_center().rounded(6).text_size(META).font_medium().cursor_pointer().role("tab").accessibility_label(word)
-      .text_color(this.tab === k ? t.foreground : t.muted).when(this.tab === k, (e) => e.bg(t.raised)).on_click((_e, cx) => { cx.stop_propagation(); if (this.tab !== k) { this.tab = k; this.scrollTop("text"); cx.notify(); } }).child(word))))
-      .when(Boolean(sel) && this.tab === "activity", (e) => e.child(cut(`Only ${sel?.name}`).flex_1().text_right().text_size(META).text_color(t.muted)).child(button(t, "all", "Show all", { h: 24, onClick: (cx) => { this.pick = null; cx.notify(); } })))).child(body);
+      .text_color(this.tab === k ? t.foreground : t.muted).when(this.tab === k, (e) => e.bg(t.raised)).on_click((_e, cx) => { cx.stop_propagation(); if (this.tab !== k) { this.tab = k; this.scrollTop("text"); this.draw(cx); } }).child(word))))
+      .when(Boolean(sel) && this.tab === "activity", (e) => e.child(cut(`Only ${sel?.name}`).flex_1().text_right().text_size(META).text_color(t.muted)).child(button(t, "all", "Show all", { h: 24, onClick: (cx) => { this.pick = null; this.draw(cx); } })))).child(body);
   }
 
   // Who works on the bead, top down. A chip picks its agent; the line under the tree says who it is and reaches it.
@@ -908,7 +989,7 @@ export class Wide {
     for (const { a, x, y, w, h } of l.chips) {
       const st = m.state(a, at), on = sel === a, past = st === "ended";
       inner.child(slide(v_flex().id(`chip-${a.id}`).absolute().left(x - w / 2).top(y - h / 2).w(w).h(h), SLIDE).justify_center().gap(2).px(h > 40 ? 11 : 7).overflow_hidden().rounded(8).border_1().text_size(META).cursor_pointer().role("button").accessibility_label(`${a.name}, ${agentWord(st)}`).tooltip(`${shortName(a)}, ${a.name}`)
-        .border_color(on ? t.accent : t.input).bg(on ? t.selected : past ? t.canvas : t.background).text_color(past && !on ? t.muted : t.foreground).hover((e) => e.border_color(on ? t.accent : t.muted)).on_click((_e, cx) => { cx.stop_propagation(); this.pick = on ? null : a.id; if (this.pick) this.tab = "activity"; this.scrollTop("text"); cx.notify(); })
+        .border_color(on ? t.accent : t.input).bg(on ? t.selected : past ? t.canvas : t.background).text_color(past && !on ? t.muted : t.foreground).hover((e) => e.border_color(on ? t.accent : t.muted)).on_click((_e, cx) => { cx.stop_propagation(); this.pick = on ? null : a.id; if (this.pick) this.tab = "activity"; this.scrollTop("text"); this.draw(cx); })
         .child(h_flex().gap(7).items_center().min_w(0).child(this.mark(t, m, a, st)).child(cut(h > 40 ? a.name : w < 100 ? shortName(a).replace(/^Reviewer ?| review$/g, "") || "1" : shortName(a)).font_medium())).when(h > 40, (e) => e.child(cut(agentLine(m, a, at, this.said(m, a))).text_color(t.muted))));
     }
     const buttons = [], k = sel && m.live ? m.term(sel) : null, how = k ? this.host.reach(k.address) : null, asleep = sel ? this.hibernated?.find((h) => h.address === sel.terms.at(-1)) : null;
@@ -940,7 +1021,7 @@ export class Wide {
     return v_flex().id("feed").absolute().left(x).top(0).w(w).h(h).pt(12).border_l_1().border_color(t.border).child(div().flex_none().px(14).pb(8).font_semibold().child(m.live && this.T === null ? "Live activity" : "Activity"))
       .child(v_flex().id("feed-rows").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scrolls.feed).on_hover((on) => { this.over = on ? "feed" : this.over === "feed" ? null : this.over; })
         .children(list.map((e, i) => h_flex().id(`ev-${i}`).h(28).flex_none().px(14).gap(8).items_center().text_size(META).cursor_pointer().role("button").hover((b) => b.bg(t.raised)).on_click((_e, cx) => this.go(Math.max(2, Math.round(this.Z)), cx, e.task))
-          .on_hover((on, cx) => { const to = on ? e.task : this.hover === e.task ? null : this.hover; if (!this.open && this.hover !== to) { this.hover = to; cx.notify(); } })
+          .on_hover((on, cx) => { const to = on ? e.task : this.hover === e.task ? null : this.hover; if (!this.open && this.hover !== to) { this.hover = to; this.draw(cx); } })
           .child(div().size(7).flex_none().rounded_full().bg(this.tone(t, evTone(e)))).child(div().w(38).flex_none().text_color(t.muted).child(hm(e.at))).child(cut(m.key[e.task]).max_w(92).flex_none().font_semibold()).child(cut(evWord(e)).flex_1().text_color(t.muted)))));
   }
 
@@ -948,7 +1029,7 @@ export class Wide {
   strip(cx, t, m, at, { W, y }) {
     const now = this.T === null, small = W < 760, { x0, w } = this.stripBox(W);
     return div().id("strip").absolute().left(0).top(y).w(W).h(STRIP).bg(t.chrome).border_t_1().border_color(t.border)
-      .child(h_flex().absolute().left(12).top(0).h(STRIP - 1).gap(8).items_center().child(button(t, "replay", this.playing ? "Pause" : "Replay", { h: 26, onClick: (cx) => this.play(cx) })).child(button(t, "to-now", m.live ? "Now" : "End", { h: 26, enabled: !now, onClick: (cx) => { this.stop(); this.T = null; cx.notify(); } }))
+      .child(h_flex().absolute().left(12).top(0).h(STRIP - 1).gap(8).items_center().child(button(t, "replay", this.playing ? "Pause" : "Replay", { h: 26, onClick: (cx) => this.play(cx) })).child(button(t, "to-now", m.live ? "Now" : "End", { h: 26, enabled: !now, onClick: (cx) => { this.stop(); this.T = null; this.draw(cx); } }))
         .when(!small, (e) => e.child(div().text_size(META).whitespace_nowrap().child(now ? (m.live ? "Now" : `Ended ${day(m.T1)} ${hm(m.T1)}`) : `${day(at)} ${hm(at)}`))))
       .child(div().id("scrub").absolute().left(x0).top(0).w(w).h(STRIP - 1).cursor_ew_resize().on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.scrub = { x0, w }; this.scrubTo({ x: x0 + (e.local_position?.x ?? 0) / zoomOf() }, cx); })
         .child(div().absolute().left(0).top(8).w(w).h(36).child(line(this.stripShape(m, w), t.input))).child(slide(div().id("head").absolute().left(m.ax(at) * w - 1).top(4).w(2).h(STRIP - 9).bg(t.accent), this.playing ? TICK : 1)));

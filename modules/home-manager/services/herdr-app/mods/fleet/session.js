@@ -16,8 +16,7 @@
 //       and ids, bead, key, deps, outs, edges, cols, depth, order, lanes, events, agents, agentsOf, T0, T1 (see below)
 //   mapLayout, laneLayout, part, treeLayout   where things go, in px
 
-import { buildTasks, summary, taskKey } from "./tasks.js";
-import { eventsOf } from "./events.js";
+import { buildTasks, eventsFor, knownEvents, summary, taskKey } from "./tasks.js";
 import { agentWord, eventWord, reportWord, took, ago } from "./words.js";
 
 export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -67,6 +66,8 @@ export function branchLanes(order, edges) {
 // ----- one session -------------------------------------------------------------------------------------------------
 const STARTS = ["dispatched", "re-instructed", "rebound", "adopted"], HIDDEN = ["acked", "claims"];
 const isLive = (k) => (k.state ?? "live") === "live";
+// How many of a list in time order are at or before t.
+const before = (list, t, time = (x) => x) => { let a = 0, b = list.length; while (a < b) { const m = (a + b) >> 1; if (time(list[m]) <= t) a = m + 1; else b = m; } return a; };
 const roundOf = (b) => Number(/\bround (\d+)\b/i.exec(b.title ?? "")?.[1] ?? b.metadata?.round ?? b.metadata?.review_round) || 1;
 
 export function openSession({ session, terms = [], listed = new Map(), hibernated = [], live = false, now }) {
@@ -77,7 +78,7 @@ export function openSession({ session, terms = [], listed = new Map(), hibernate
   const add = (id, o) => { if (!found.has(id)) found.set(id, { id, terms: [], spans: [], events: [], start: 0, end: Infinity, rounds: 0, ...o }); return found.get(id); };
   function read(list, task, reviewer) {
     let ag = reviewer ?? null;
-    for (const e of eventsOf(list)) {
+    for (const e of eventsFor(list)) {
       const at = e.at ?? 0, f = e.fields;
       if (task && !reviewer && /^w-/.test(f.agent ?? "")) ag = add(`${task}|${f.agent}`, { name: f.agent, role: "worker", task, harness: harnessOf(f.kind) ?? harnessOf(B[task].metadata.agent_harness) });
       if (ag && !ag.harness) ag.harness = harnessOf(f.kind);
@@ -134,7 +135,20 @@ export function openSession({ session, terms = [], listed = new Map(), hibernate
     if (isNow(t)) return stateNow(a);
     return t >= a.end ? "ended" : a.spans.some(([x, y]) => x <= t && t < y) ? "working" : "idle";
   }
-  const evIndex = (t) => { let a = 0, b = EV.length; while (a < b) { const m = (a + b) >> 1; if (EV[m].at <= t) a = m + 1; else b = m; } return a; };
+  const evIndex = (t) => before(EV, t, (e) => e.at);
+  // A list as it stood at t: its first entries, up to the first with a later time. Kept until its length changes, with
+  // its events, so stepping through time parses nothing again.
+  const cuts = new Map();
+  function upto(key, list, t) {
+    let c = cuts.get(key);
+    if (!c) { const all = [...(list ?? [])].sort((a, b) => ms(a.created_at) - ms(b.created_at)); cuts.set(key, c = { all, times: all.map((x) => ms(x.created_at)), events: eventsFor(list ?? []), n: -1, got: null }); }
+    const n = before(c.times, t);
+    if (c.n !== n) { c.n = n; c.got = knownEvents(c.all.slice(0, n), c.events.slice(0, before(c.events, t, (e) => e.at ?? 0))); }
+    return c.got;
+  }
+  // Each bead's own acts (not its reviewers'), in time order.
+  const acts = Object.fromEntries(ids.map((id) => [id, []]));
+  for (const e of EV) if (e.task && !e.reviewer) acts[e.task].push(e);
   let cached = null;
   function at(t) {
     const k = evIndex(t), id = isNow(t) ? "now" : k;
@@ -142,12 +156,12 @@ export function openSession({ session, terms = [], listed = new Map(), hibernate
     let tasks;
     if (id === "now") tasks = buildTasks({ ...S, terms, listed, hibernated, now });
     else {
-      const upto = (l) => (l ?? []).filter((c) => ms(c.created_at) <= t), comments = {}, reviews = {}, past = [];
+      const comments = {}, reviews = {}, past = [];
       const beads = S.beads.map((b) => {
-        comments[b.id] = upto(S.comments[b.id]);
-        reviews[b.id] = (S.reviews[b.id] ?? []).filter((r) => ms(r.created_at) <= t).map((r) => { comments[r.id] = upto(S.comments[r.id]); return { ...r, status: r.closed_at && ms(r.closed_at) <= t ? "closed" : "in_progress" }; });
-        const seen = EV.slice(0, k).filter((e) => e.task === b.id && !e.reviewer), last = (...n) => seen.findLast((e) => n.includes(e.name))?.at ?? 0;
-        const md = {}, hold = seen.findLast((e) => e.name === "blocked");
+        comments[b.id] = upto(b.id, S.comments[b.id], t);
+        reviews[b.id] = (S.reviews[b.id] ?? []).filter((r) => ms(r.created_at) <= t).map((r) => { comments[r.id] = upto(r.id, S.comments[r.id], t); return { ...r, status: r.closed_at && ms(r.closed_at) <= t ? "closed" : "in_progress" }; });
+        const own = acts[b.id], seen = before(own, t, (e) => e.at), newest = (...n) => { for (let i = seen - 1; i >= 0; i--) if (n.includes(own[i].name)) return own[i]; return null; }, last = (...n) => newest(...n)?.at ?? 0;
+        const md = {}, hold = newest("blocked");
         if (hold && hold.at > last("decided", "re-instructed", "settled")) md.blocked_reason = hold.f.reason ?? "blocked";
         return { ...b, status: b.closed_at && ms(b.closed_at) <= t ? "closed" : last("dispatched") ? "in_progress" : "open", metadata: { ...(b.metadata.key ? { key: b.metadata.key } : {}), ...md } };
       });
@@ -171,11 +185,11 @@ export function openSession({ session, terms = [], listed = new Map(), hibernate
   const byOrch = (e) => Boolean(e.task) && e.actor === "orch";
   // What the orchestrator does at t: { on, you, text, at: the bead it stands on }.
   const orchNow = last((t) => {
-    const s = at(t), past = EV.slice(0, s.k), e = past.findLast(byOrch), h = handling(t), n = AG.filter((a) => state(a, t) === "working").length;
+    const s = at(t), newest = (f) => { for (let i = s.k - 1; i >= 0; i--) if (f(EV[i])) return EV[i]; return null; }, e = newest(byOrch), h = handling(t), n = AG.filter((a) => state(a, t) === "working").length;
     const mine = s.tasks.find((x) => x.turn === "orch"), you = s.tasks.find((x) => x.turn === "you");
     if (!live && isNow(t)) return { text: "Ended", at: null };
     if (e && t - e.at < 5 * MIN) return { on: true, text: `${orchWord(e)} ${key[e.task]}`, at: e.task };
-    const last = past.findLast((x) => byOrch(x) && h.has(x.task))?.task ?? e?.task ?? null;
+    const last = newest((x) => byOrch(x) && h.has(x.task))?.task ?? e?.task ?? null;
     return mine ? { on: true, text: `Handling ${key[mine.id]}`, at: mine.id } : you && !n ? { you: true, text: "Waiting on you", at: you.id }
       : n ? { text: `Waiting on ${n} agent${n > 1 ? "s" : ""}`, at: last } : { text: "Idle", at: last };
   });
@@ -231,12 +245,13 @@ export const dayName = (t, now) => { const n = Math.round((new Date(now).setHour
 export const repoOf = (p) => /\/worktrees\/([^/]+)/.exec(p ?? "")?.[1] ?? /([^/]+)\/?$/.exec(p ?? "")?.[1] ?? "";
 const isReview = (b) => Boolean(b.metadata.review_task || b.metadata.scoped_epic) || /^r-/.test(b.assignee ?? "") || /^review\b/i.test(b.title ?? "");
 const SHOW = 3;
+const put = (map, k, v) => { const l = map.get(k); if (l) l.push(v); else map.set(k, [v]); };
 
 export function listSessions({ rows, acts = {}, terms = [], listed = new Map(), now }) {
   const kids = new Map(), alive = new Map(terms.filter(isLive).map((k) => [k.address, k])), byId = new Map(rows.map((b) => [b.id, b])), reviewed = new Map();
   for (const b of rows) {
-    if (b.parent) kids.set(b.parent, [...(kids.get(b.parent) ?? []), b]);
-    if (isReview(b)) { const task = byId.has(b.metadata.review_task) ? b.metadata.review_task : b.parent; if (task) reviewed.set(task, [...(reviewed.get(task) ?? []), b]); }
+    if (b.parent) put(kids, b.parent, b);
+    if (isReview(b)) { const task = byId.has(b.metadata.review_task) ? b.metadata.review_task : b.parent; if (task) put(reviewed, task, b); }
   }
   // A reviewer kept for later rounds is dispatched once; its later beads only name it.
   const byName = new Map(rows.filter((b) => b.assignee && harnessOf(acts[b.id]?.harness)).map((b) => [b.assignee, harnessOf(acts[b.id].harness)]));

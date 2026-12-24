@@ -212,10 +212,14 @@ export default class Fleet extends View {
     expand();
   }
 
+  // Fleet view is a view of its own, so this runs for every change of any agent and the drawing doesn't: it only says
+  // what changed. Reports' words are apart from the rest: they change all the time and show in one place.
   renderWide(cx) {
-    const terms = coreTerminals(), listed = new Map(agents().map((a) => [a.address, a.status])), hibernated = shared(HIBERNATED) ?? [];
-    const sig = JSON.stringify([terms.map((k) => [k.address, k.name, k.state, k.status, k.report?.msg, listed.get(k.address)]), hibernated.map((h) => h.address)]);
-    return this.wide.render(cx, palette(), { now: Date.now(), terms, listed, hibernated, sig });
+    const terms = coreTerminals(), listed = new Map(agents().map((a) => [a.address, a.status])), hibernated = shared(HIBERNATED) ?? [], colors = palette();
+    const word = (k) => (typeof k.status === "string" ? k.status : k.status?.state ?? k.report?.state), says = (k) => k.report?.msg ?? (typeof k.status === "object" ? k.status?.msg : "");
+    const sig = JSON.stringify([terms.map((k) => [k.address, k.name, k.state, word(k), k.exit_code, k.labels?.orch, k.program?.key, listed.get(k.address)]), hibernated.map((h) => h.address), panes().map((p) => p.terminal)]);
+    this.wide.take(cx, colors, { terms, listed, hibernated, sig }, { look: JSON.stringify([colors, settings()?.zoom, settings()?.font_family]), words: JSON.stringify(terms.map(says)) });
+    return this.wide.entity;
   }
 
   setMode(mode, cx) {
