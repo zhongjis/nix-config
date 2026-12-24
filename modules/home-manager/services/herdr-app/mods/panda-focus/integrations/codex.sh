@@ -25,3 +25,9 @@ hc label "$HC_TERMINAL_ID" "resume=codex --no-daemon resume $id" >/dev/null || {
 # The core brings it back itself (osc7577.sh); only a Codex checked to be the foreground one reports.
 . "$(dirname "$0")/osc7577.sh"
 [ "${fg:-}" != "$PPID" ] || resume_report "$PPID" codex --no-daemon resume "$id"
+
+if [ "${fg:-}" = "$PPID" ]; then
+  unset PI_SESSION_ID CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID COPILOT_AGENT_SESSION_ID
+  context=$(CODEX_THREAD_ID="$id" orch mode resume) || exit 0
+  [ -z "$context" ] || printf '%s' "$context" | jq -Rs '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: .}}'
+fi

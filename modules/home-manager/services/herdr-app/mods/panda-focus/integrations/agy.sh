@@ -23,3 +23,9 @@ hc label "$HC_TERMINAL_ID" "resume=agy --conversation=$id" >/dev/null || {
 # The core brings it back itself (osc7577.sh); only an agy checked to be the foreground one reports.
 . "$(dirname "$0")/osc7577.sh"
 [ "${fg:-}" != "$PPID" ] || resume_report "$PPID" agy "--conversation=$id"
+
+# Use this turn's conversation, never the parent conversation of a nested agent.
+if [ "${fg:-}" = "$PPID" ]; then
+  unset PI_SESSION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID COPILOT_AGENT_SESSION_ID
+  ANTIGRAVITY_CONVERSATION_ID="$id" orch mode resume >/dev/null || exit 0
+fi

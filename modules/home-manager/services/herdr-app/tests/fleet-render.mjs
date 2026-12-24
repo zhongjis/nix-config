@@ -402,4 +402,28 @@ press("escape");
 press("escape");
 assert.equal(layoutTree.children[0].hidden, false, "leaving the list brings the terminals back");
 
+// Conversation-owned work closes through orch, even after its last terminal disappears.
+const owned = { ...rows[3], metadata: { session: "conv-demo" } };
+assert.equal(find(wide.closer(cx, {}, { epic: owned, orch: "conv-demo", live: false, done: 1, beads: [rows[4]] }), "close-epic"), null);
+w.terminals[0].labels["orch-owner"] = "conv-demo";
+wide.host.answer("conv-demo", "e1", "b2");
+assert.equal(w.shared["fleet.open"].orch, "O", "Answer targets the resumed terminal");
+fleet.loadSession(cx, "O");
+await drain();
+assert.ok(w.bd.some(args => args.includes("session=conv-demo")));
+assert.ok(fleet.data.has("conv-demo"), "a reused terminal has a separate cache for each conversation");
+fleet.data.set("conv-demo", { session: { ...session, epic: { ...session.epic, metadata: owned.metadata } }, extra: 0, at: now });
+w.focused = { agent: "O", tab: "tab-1" };
+w.liveQuestion = "c-q2";
+render();
+fleet.open("b2", cx);
+render();
+type("keep 90");
+w.hc.length = 0;
+fleet.submit(cx);
+w.terminals[0].labels["orch-owner"] = "conv-other";
+await drain();
+assert.match(fleet.note.text, /orchestrator changed/);
+assert.ok(!w.hc.some(args => args[0] === "send"), "never answer a different conversation");
+
 console.log("fleet-render: ok");

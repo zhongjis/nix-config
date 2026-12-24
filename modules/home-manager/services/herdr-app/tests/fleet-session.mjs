@@ -39,6 +39,17 @@ assert.deepEqual(live.kinds.map((k) => [k.role, k.harness, k.n]), [["worker", "p
 assert.equal(listSessions({ rows: [epic, a, b, c], acts, terms: [], now: m(310) })[0].state.text, "2 beads left open");
 assert.equal(listSessions({ rows: [epic, a, { ...b, metadata: { blocked_reason: "needs-user" } }], acts, terms, now: m(310) })[0].state.text, "Waiting for you");
 
+// One conversation can resume on a new terminal with an older epic still visible in replay.
+const owned = { ...epic, metadata: { session: "conv-demo" } };
+const closed = { ...owned, id: "past", status: "closed" };
+const resumed = { address: "new", state: "live", labels: { "orch-owner": "conv-demo" } };
+const sessionsFor = (hosts) => listSessions({ rows: [owned, closed, { ...a, parent: "past" }, b], acts, terms: hosts, now: m(310) });
+assert.deepEqual(sessionsFor([{ ...resumed, state: "finished", address: "old" }, resumed]).filter(r => r.live).map(r => r.id), ["e1"]);
+assert.ok(sessionsFor([]).every(r => !r.live));
+assert.ok(sessionsFor([resumed, { ...resumed, address: "other" }]).every(r => !r.live));
+const replay = openSession({ session: { ...session, epic: { ...owned, status: "closed" } }, terms, now: m(310) });
+assert.equal(replay.state(replay.agentsOf.b[0], replay.T1), "ended", "reused worker addresses cannot change history");
+
 // ----- one session at any moment
 const M = openSession({ session, terms, live: true, now: m(310) });
 assert.deepEqual(M.order, ["a", "b", "c"]);

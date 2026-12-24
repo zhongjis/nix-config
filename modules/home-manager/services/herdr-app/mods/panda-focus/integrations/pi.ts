@@ -43,23 +43,36 @@ export default function (pi) {
   if (!terminal) return;
   // `hc` lives in ~/.local/bin, which a terminal's PATH may lack.
   const env = { ...process.env, PATH: `${process.env.PATH ?? ""}:${homedir()}/.local/bin` };
+  for (const key of ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "COPILOT_AGENT_SESSION_ID"]) delete env[key];
   let isTui = false;
   const runningBg = new Set();
   const terminalBg = new Set();
+  let bgWrite = Promise.resolve();
   const labelBg = () => {
     const value = runningBg.size > 0 ? `bg=${runningBg.size}` : "bg=";
-    execFile("hc", ["label", terminal, value], { env }, () => {});
+    bgWrite = bgWrite.then(() => run("hc", ["label", terminal, value], env));
   };
-  pi.on("session_start", (event, ctx) => {
+  let resumed = "";
+  pi.on("session_start", async (event, ctx) => {
     // Headless runs (RPC, JSON, print) inherit the terminal id from their parent; only the TUI owns the pane.
     isTui = ctx?.mode === "tui";
     if (!isTui) return;
     // A new session ends orchestrator mode, as --off does; worker terminals are left alone.
-    const stopped = event?.reason !== "new" ? undefined : (async () => {
-      if ((await contextLabel(terminal, env)) !== "orch:orchestrator") return;
-      const orch = findOrch(env);
-      if (orch) await run(orch, ["epic", "stop"], env);
-    })();
+    resumed = "";
+    let switchOwner = false;
+    if (event?.reason === "new") {
+      const snapshot = await run("hc", ["get", terminal, "--json"], env);
+      if (!snapshot) return;
+      const labels = JSON.parse(snapshot).labels;
+      if (labels?.["orch-owner"]) {
+        switchOwner = true;
+      } else if (labels?.["orch-context"] === "orch:orchestrator") {
+        const orch = findOrch(env);
+        const legacy = { ...env };
+        for (const key of ["PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"]) delete legacy[key];
+        if (orch) await run(orch, ["epic", "stop"], legacy);
+      }
+    }
     runningBg.clear();
     terminalBg.clear();
     labelBg();
@@ -67,13 +80,21 @@ export default function (pi) {
     try {
       id = ctx?.sessionManager?.getSessionId?.();
     } catch {
-      return stopped;
+      return;
     }
-    if (typeof id === "string" && id) execFile("hc", ["label", terminal, `resume=pi --session ${id}`], { env }, (error) => {
-      if (error) ctx.ui?.notify?.(`Herdr can't resume this session after a reboot: ${error.message}`, "warning");
-    });
     labelModel(ctx?.model);
-    return stopped;
+    if (typeof id !== "string" || !id) return;
+    env.PI_SESSION_ID = id;
+    const labeled = await new Promise(resolve => execFile("hc", ["label", terminal, `resume=pi --session ${id}`], { env }, error => resolve(!error)));
+    if (!labeled) {
+      ctx.ui?.notify?.("Herdr can't resume this session after a reboot: hc label failed", "warning");
+      return;
+    }
+    const orch = findOrch(env);
+    if (orch && (switchOwner || event?.reason !== "new") && (await contextLabel(terminal, env)) !== "orch:worker") {
+      const content = await run(orch, ["mode", "resume"], env);
+      if (!switchOwner) resumed = content.trim();
+    }
   });
 
   // Best effort: `model=<provider>/<id>` lets an orchestrator read this Pi's model family without the screen.
@@ -112,6 +133,12 @@ export default function (pi) {
     compacted = true;
   });
   pi.on("before_agent_start", async () => {
+    if (resumed && !compacted) {
+      const content = resumed;
+      resumed = "";
+      return { message: { customType: "herdr-orchestrator-state", content, display: false } };
+    }
+    resumed = "";
     if (!compacted) return;
     compacted = false;
     const script = await contextLabel(terminal, env);

@@ -172,3 +172,13 @@ assert.equal(prFor(prs, "https://github.com/acme/web/pull/8"), null);
 assert.equal(prFor(undefined, "7"), null);
 
 console.log("fleet-model: ok");
+
+const replacement = [
+  { address: "new", state: "live", status: "idle", labels: { "orch-owner": "conv-abc" } },
+  { address: "w", name: "w-task", parent: "old", state: "live", status: "working", labels: { orch: "conv-abc" } },
+];
+const resumedRoots = buildRoots({ agents: [agent("new","idle")], terminals: replacement, nameOf });
+assert.equal(resumedRoots.length, 1);
+assert.equal(resumedRoots[0].orch, true);
+assert.equal(resumedRoots[0].node.children[0].address, "w");
+assert.equal(slotsOf(replacement,"new"), 1);

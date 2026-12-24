@@ -15,9 +15,24 @@ export const kidStatus = (k, listed) => {
 // An orchestrator's mark: a pane, tab or title named "[o] …" (any case), the orchestration skill's convention.
 export const isOrchName = (s) => /^\[o\]/i.test(String(s ?? ""));
 
+export function ownerOf(all, address) {
+  return all.find((k) => k.address === address)?.labels?.["orch-owner"] || address;
+}
+
+export function hostOf(all, owner) {
+  if (!owner?.startsWith("conv-")) return owner;
+  const hosts = all.filter((k) => (k.state ?? "live") === "live" && k.labels?.["orch-owner"] === owner);
+  return hosts.length === 1 ? hosts[0].address : null;
+}
+
+export function parentOf(all, child) {
+  const owner = child.labels?.orch;
+  return owner?.startsWith("conv-") ? hostOf(all, owner) ?? owner : child.parent;
+}
+
 // Live sub-agents of `addr`, all the way down.
 export function descendants(all, addr) {
-  return all.filter((k) => k.parent === addr && k.state === "live").flatMap((k) => [k, ...descendants(all, k.address)]);
+  return all.filter((k) => parentOf(all, k) === addr && k.state === "live").flatMap((k) => [k, ...descendants(all, k.address)]);
 }
 
 // Its own word with what's under it: needing the person first, then busy or waiting on sub-agents it will hear

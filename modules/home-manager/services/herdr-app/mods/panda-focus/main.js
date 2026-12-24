@@ -38,7 +38,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, Input, InputState } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, run, openOverlay, closeOverlay, checking, hc, exec, notify, theme, shared, setShared, setAgentOrder, props, nextCommand, settings, layout, home, readTextFile, window } from "herdr";
 import { namer, termName } from "./name.js";
-import { kidStatus, descendants, treeStatus, isOrchName } from "./tree.js";
+import { ownerOf, hostOf, kidStatus, descendants, treeStatus, isOrchName } from "./tree.js";
 import { firstFolder } from "./terminal.js";
 import { agentWord, ago, took } from "./words.js";
 import { buildTasks, summary } from "./tasks.js";
@@ -192,7 +192,7 @@ function orchestrators(all, ps, tabName) {
     if (k.state !== "live") continue;
     // Workers carry `orch-context` too (their own context script), with an `orch` label naming their parent.
     if (k.labels?.["orch-context"] && !k.labels?.orch) add(k.address);
-    add(k.labels?.orch);
+    if (k.labels?.orch) add(hostOf(all, k.labels.orch));
   }
   for (const p of ps) if ([p.name, p.title, tabName(p.tab)].some(isOrchName)) add(p.terminal);
   return out;
@@ -334,7 +334,15 @@ export default class Focus extends View {
     cx.spawn(async (cx) => {
       try {
         this.dir ??= await beadsDir();
-        const found = await loadSummaries([...this.orchs], this.dir);
+        const hosts = terminals();
+        const owners = [...this.orchs].map(address => ownerOf(hosts, address));
+        const sessions = await loadSummaries(owners, this.dir);
+        const found = new Map();
+        const current = terminals();
+        for (const [owner, value] of sessions) {
+          const address = hostOf(current, owner);
+          if (address && ownerOf(current, address) === owner) found.set(address, value);
+        }
         const listed = new Map(agents().map((a) => [a.address, a.status]));
         const next = summaries(found, { terms: terminals(), listed, hibernated: shared(HIBERNATED) ?? [], now: Date.now() });
         if (!sameSummaries(next, shared(ORCH))) setShared(ORCH, next);

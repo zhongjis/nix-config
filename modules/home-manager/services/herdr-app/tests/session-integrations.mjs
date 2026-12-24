@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const dir = join(fileURLToPath(new URL(".", import.meta.url)), "../mods/panda-focus/integrations");
 
 // A fake `hc` that records calls and answers `get` with labels; `orchestrator` labels the fake context script.
-function fixture(orchestrator) {
+function fixture(orchestrator, stubOrch = true) {
   const root = mkdtempSync(join(tmpdir(), "panda-session-"));
   const labels = orchestrator ? { "orch-context": join(root, "context.sh") } : { "orch-context": "/nonexistent" };
   writeFileSync(join(root, "labels.json"), JSON.stringify({ labels }));
@@ -23,6 +23,7 @@ function fixture(orchestrator) {
   writeFileSync(join(root, "context.sh"), `#!/bin/sh\necho "state for $HC_TERMINAL_ID"\n`);
   chmodSync(join(root, "hc"), 0o755);
   chmodSync(join(root, "context.sh"), 0o755);
+  if (stubOrch) writeFileSync(join(root, "orch"), `#!/bin/sh\nexit 0\n`, { mode: 0o755 });
   const env = { ...process.env, HC_TERMINAL_ID: "t1", HOME: root, PATH: `${root}:${process.env.PATH}` };
   return { root, env, calls: () => readFileSync(join(root, "calls"), "utf8") };
 }
@@ -57,7 +58,7 @@ test("claude: startup prints nothing, a compaction without the label too", () =>
 
 for (const role of ["orchestrator", "worker"]) for (const mode of ["path", "profile", "missing"]) {
   test(`claude and pi: orch:${role} context (${mode})`, async () => {
-    const f = fixture(false);
+    const f = fixture(false, false);
     f.env.USER = "herdr-test-nobody";
     writeFileSync(join(f.root, "labels.json"), JSON.stringify({ labels: { "orch-context": `orch:${role}` } }));
     // Keep hc and jq available while excluding any installed orch. Nix also supplies cat and sed through PATH.
@@ -118,7 +119,7 @@ for (const role of ["orchestrator", "worker"]) {
     } finally {
       process.env = saved;
     }
-    assert.deepEqual(orchCalls(), role === "orchestrator" ? ["epic stop", "epic stop"] : []);
+    assert.deepEqual(orchCalls(), role === "orchestrator" ? ["epic stop", "epic stop", "mode resume"] : []);
     // The resume label is written in the background; a new session still gets it.
     for (let i = 0; i < 50 && !/resume=pi --session s-2/.test(f.calls()); i++) await new Promise((r) => setTimeout(r, 40));
     assert.match(f.calls(), /label t1 resume=pi --session s-2/);
@@ -303,4 +304,57 @@ test("osc7577: reports are signed as herdr-core checks them (its published test 
     { env: { ...process.env, OSC7577_TOKEN: "dummy-token-replace-me" } }).toString();
   assert.equal(out, "\x1b]7577;pid=74877:time=1795543200:argv=bnZpbQ==,LVM=,L2hvbWUvdXNlci8ubG9jYWwvc3RhdGUvbnZpbS9zZXNzaW9ucy84ZjJjMWQudmlt"
     + ":mac=9dbb99bfb856749a87563839d7ce9062818d78cf25909db93f309e0cd3b1909b\x1b\\");
+});
+
+test("a new conversation detaches the old owner and resume restores settings without dispatch", async () => {
+  const f = fixture(false);
+  writeFileSync(join(f.root, "labels.json"), JSON.stringify({ labels: { "orch-context": "orch:orchestrator", "orch-owner": "conv-old" } }));
+  writeFileSync(join(f.root, "orch"), `#!/bin/sh
+echo "$*" >> "${f.root}/orch-calls"
+echo "saved settings"
+`, { mode: 0o755 });
+  assert.equal(claude(f, "clear"), "");
+  assert.equal(readFileSync(join(f.root, "orch-calls"), "utf8").trim(), "mode resume");
+  assert.equal(JSON.parse(claude(f, "resume")).hookSpecificOutput.additionalContext, "saved settings");
+  const saved = { ...process.env };
+  Object.assign(process.env, f.env);
+  const handlers = {};
+  try {
+    const { default: init } = await import(`${pathToFileURL(join(dir, "pi.ts")).href}?conversation`);
+    init({ on: (name, fn) => { handlers[name] = fn; } });
+    const ctx = { mode: "tui", sessionManager: { getSessionId: () => "s-new" } };
+    await handlers.session_start({ reason: "new" }, ctx);
+    await handlers.session_start({ reason: "resume" }, ctx);
+    assert.equal((await handlers.before_agent_start()).message.content, "saved settings");
+    assert.equal(await handlers.before_agent_start(), undefined);
+  } finally {
+    process.env = saved;
+  }
+  codex(f, process.pid);
+  assert.deepEqual(readFileSync(join(f.root, "orch-calls"), "utf8").trim().split("\n"), Array(5).fill("mode resume"));
+});
+
+test("Agy and Copilot resume with only the initiating harness ID and ignore nested launches", () => {
+  const f = fixture(false);
+  f.env.CODEX_THREAD_ID = "inherited";
+  writeFileSync(join(f.root, "orch"), `#!/bin/sh
+echo "$*|$ANTIGRAVITY_CONVERSATION_ID|$COPILOT_AGENT_SESSION_ID|$CODEX_THREAD_ID" >> "${f.root}/ids"
+`, { mode: 0o755 });
+  agy(f, process.pid);
+  agy(f, process.pid + 1);
+  copilot(f, { session_id: "a0b1-0e" });
+  writeFileSync(join(f.root, "labels.json"), JSON.stringify({ foreground: { pid: process.pid } }));
+  copilot(f, { session_id: "c0f1-0e" });
+  assert.deepEqual(readFileSync(join(f.root, "ids"), "utf8").trim().split("\n"), [
+    "mode resume|ff97-8260||", "mode resume||c0f1-0e|",
+  ]);
+});
+
+test("Claude clear always saves the new resume command even when orch cannot release the old route", () => {
+  const f = fixture(false);
+  writeFileSync(join(f.root, "labels.json"), JSON.stringify({ labels: { "orch-owner": "conv-old" } }));
+  writeFileSync(join(f.root, "orch"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  assert.throws(() => claude(f, "clear"), { status: 1 });
+  assert.match(f.calls(), /label t1 resume=claude --resume abc-123/);
+  assert.doesNotMatch(f.calls(), /orch-owner=/);
 });

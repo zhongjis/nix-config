@@ -29,7 +29,7 @@
 //   reachOf(address, panes, tab)     How a session row reaches a live agent: "peek" (no pane: a hidden worker or
 //                                    reviewer), null (its pane is on the current tab), "focus" (a pane elsewhere)
 
-import { kidStatus, treeStatus, isOrchName } from "./tree.js";
+import { ownerOf, parentOf, kidStatus, treeStatus, isOrchName } from "./tree.js";
 import { buildTasks, summary, taskKey } from "./tasks.js";
 import { held, rounds } from "./events.js";
 import { reportWord, eventWord, ago } from "./words.js";
@@ -77,9 +77,10 @@ const isOrchestrator = (node, agent, all) =>
   [node.name, agent?.pane_name, agent?.tab_name, agent?.title].some(isOrchName)
   // Workers carry `orch-context` too (their own context script), with an `orch` label naming their parent.
   || (Boolean(node.labels["orch-context"]) && !node.labels.orch)
-  || all.some((k) => k.labels?.orch === node.address);
+  || all.some((k) => k.labels?.orch === (node.labels["orch-owner"] || node.address));
 
 export function buildRoots({ agents, terminals, spaces = [], nameOf }) {
+  terminals = terminals.map(k => ({ ...k, parent: parentOf(terminals, k) }));
   const listed = new Map(agents.map((a) => [a.address, a.status]));
   const byAgent = new Map(agents.map((a) => [a.address, a]));
   const byAddress = new Map(terminals.map((k) => [k.address, k]));
@@ -150,6 +151,7 @@ export function sessionView({ session, terms, listed, hibernated, now }) {
 
 // The fleet has no screen buffer. Match orch's label-based slot count for live workers and reviewers.
 export function slotsOf(terms, orch) {
+  orch = ownerOf(terms, orch);
   return terms.filter((k) => {
     if ((k.state ?? "live") !== "live" || k.labels?.orch !== orch || !/^[wr]-/.test(k.name ?? "")) return false;
     const status = typeof k.status === "string" ? k.status : k.status?.state;
