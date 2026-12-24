@@ -2,7 +2,7 @@
 // so bd runs with the login shell's (beadsDir()). The only shared module that talks to herdr (exec, hc).
 //
 // An orchestrator's session is its newest open epic (by created_at, then id): the rail, the panel, next-needs and
-// fleet.open all read that one. Older open epics show only on the beads board.
+// fleet.open all read that one. Older open epics show only in Fleet view.
 //
 // API (all async; bd failures reject with BeadsError, exec's own errors pass through)
 //   BeadsError                       Error subclass; message is bd's first non-warning stderr line.
@@ -12,31 +12,35 @@
 //   bdConfig(dir, key)               `bd config get <key>`'s value, "" when unset.
 //   statusMs(address)                `hc get <address> --json`'s status_ms (number | null): the fetch for Clock.
 //   newestEpic(epics)                The session epic of a list of open epics: newest created_at, then highest id.
-//   loadEpic(epic, dir)              -> Session: one epic, read in full.
+//   loadEpic(epic, dir, rows?)       -> Session: one epic. Given loadFleet's `rows`, the reviews of every task (its whole
+//                                    history); without them, those of the tasks still open.
 //   loadSession(orch, dir)           -> { session: Session | null, extra }: orchestrator terminal `orch`'s newest open
 //                                    epic in full; extra: how many older open epics it has.
 //   loadSummaries(orchs, dir)        -> Map<orch, { session, extra }> for every asked orch (session null without an
 //                                    open epic): the same read as loadSession, so the rail and the panel agree. One
 //                                    epic list for all of them; an orch whose read failed is left out of the Map.
-//   loadAllSessions(dir)             -> [{ epic, orch, counts }]: every open epic; orch: its metadata
-//                                    `session` (terminal address) | null; counts: { total, <status>: n } of its children.
-//   epicState(dir, id)               -> { epic: Bead, children: Bead[] } read now (the beads view's Close check).
+//   loadFleet(dir)                   -> { rows: Bead[], acts }: every bead without its text (closed ones too), and what
+//                                    its comments say in short: acts: { [beadId]: { last: ms, harness: string | null } },
+//                                    the newest comment's time and the harness of its dispatch. For session.js listSessions.
+//   epicState(dir, id)               -> { epic: Bead, children: Bead[] } read now (Fleet view's Close check).
 //   liveHold(dir, id)                -> { hold, question }: bead `id` read now: hold its metadata blocked_reason
 //                                    | null; question the newest `blocked reason=needs-user` event by an `o-` author
 //                                    { id, text } | null.
-//   closeEpic(dir, id)               `bd close <id>`; for the beads view's confirmed click only.
+//   closeEpic(dir, id)               `bd close <id>`; for Fleet view's confirmed click only.
 //
-//   Bead     { id, title, status, assignee, external_ref, labels, metadata, created_at, updated_at }
+//   Bead     { id, title, status, assignee, external_ref, labels, metadata, created_at, updated_at, started_at,
+//              closed_at, parent, issue_type, description, acceptance_criteria, notes, design } (text: loadEpic's tasks only)
 //   Comment  { id, text, created_at, author }
 //   Session  { epic: Bead, mode: { flags, max, at } | null, beads: Bead[], deps, reviews, comments }
 //     mode:     the epic's newest `event=mode` (flags: string | null, max: number | null, at: ms | null)
 //     beads:    the epic's tasks; deps: { [id]: [{ id, type, status }] }; reviews: { [taskId]: Bead[] } review beads
-//               (children of tasks with metadata review_round > 0); comments: { [beadId]: Comment[] } of the epic,
-//               the tasks and the review beads.
+//               (metadata review_task names the task; older ones are its children); comments: { [beadId]: Comment[] }
+//               of the epic, the tasks and the review beads.
 //   Feed a Session to tasks.js buildTasks({ ...session, terms, listed, hibernated, now }).
 //
-// Cost of one session read: `bd list` of the epic's children, one `bd list` per task under review, and one batched
-// `bd show --include-comments` of the epic, its tasks and their review beads (dependencies and comments together).
+// Cost of one session read: `bd list` of the epic's children, one of the review beads (none when `rows` are given), and
+// a batched `bd show --include-comments` of the epic, its tasks and their review beads (dependencies and comments
+// together), SHOW ids at a time so one answer stays under exec's 8 MiB.
 
 import { exec, hc } from "herdr";
 import { eventsOf, questionOf } from "./events.js";
@@ -68,6 +72,14 @@ const toBead = (x) => {
     metadata: metadata(o.metadata),
     created_at: str(o.created_at),
     updated_at: str(o.updated_at),
+    started_at: str(o.started_at),
+    closed_at: str(o.closed_at),
+    parent: str(o.parent),
+    issue_type: str(o.issue_type),
+    description: str(o.description),
+    acceptance_criteria: str(o.acceptance_criteria),
+    notes: str(o.notes),
+    design: str(o.design),
   };
 };
 const toComment = (x) => { const o = obj(x); return { id: str(o.id), text: str(o.text), created_at: str(o.created_at), author: str(o.author) }; };
@@ -113,7 +125,7 @@ export async function bdConfig(dir, key) {
 }
 
 export async function closeEpic(dir, id) {
-  const r = await run(dir, ["close", id, "--reason", "Closed from the herdr-app beads view"]);
+  const r = await run(dir, ["close", id, "--reason", "Closed from herdr-app's Fleet view"]);
   if (r.code !== 0) throw fail(r);
 }
 
@@ -133,23 +145,32 @@ export function newestEpic(epics) {
   return [...epics].sort((a, b) => t(b) - t(a) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))[0] ?? null;
 }
 
-export async function loadEpic(epic, dir) {
-  const beads = await children(dir, epic.id);
-  const reviews = {};
-  await Promise.all(beads.filter((b) => Number(b.metadata.review_round) > 0).map(async (b) => {
-    reviews[b.id] = (await children(dir, b.id)).filter(isReview);
-  }));
+const SHOW = 40;
+const reviewBeads = async (dir) => (await bdJson(dir, ["list", "--has-metadata-key", "review_task", "--all", "--limit", "0", "--brief"])).map(toBead);
+
+// `reviewRows`: beads to look for reviews in; `whole`: those of closed tasks too.
+async function readEpic(epic, dir, reviewRows, whole) {
+  const [beads, rows] = await Promise.all([children(dir, epic.id), reviewRows]);
+  const reviews = {}, tasks = new Set(beads.filter((b) => whole || b.status !== "closed").map((b) => b.id));
+  for (const r of rows.filter(isReview)) {
+    const task = [r.metadata.review_task, r.parent].find((id) => tasks.has(id));
+    if (task) (reviews[task] ??= []).push(r);
+  }
   const deps = {};
   const byId = {};
-  // One `bd show` for the epic, every task and review bead: prerequisites with their status, and the comments.
+  // The epic, every task and review bead: prerequisites with their status, and the comments.
   const ids = [epic.id, ...beads.map((b) => b.id), ...Object.values(reviews).flat().map((b) => b.id)];
-  for (const s of await bdJson(dir, ["show", ...ids, "--include-comments", "--brief-deps"])) {
+  const parts = [];
+  for (let i = 0; i < ids.length; i += SHOW) parts.push(bdJson(dir, ["show", ...ids.slice(i, i + SHOW), "--include-comments", "--brief-deps"]));
+  for (const s of (await Promise.all(parts)).flat()) {
     const o = obj(s), id = str(o.id) ?? "";
     deps[id] = toDeps(o.dependencies).filter((d) => d.type === "blocks");
     byId[id] = (Array.isArray(o.comments) ? o.comments : []).map(toComment);
   }
   return { epic, mode: modeOf(byId[epic.id] ?? []), beads, deps, reviews, comments: byId };
 }
+
+export const loadEpic = (epic, dir, rows = null) => readEpic(epic, dir, rows ?? reviewBeads(dir), Boolean(rows));
 
 export async function loadSession(orch, dir) {
   const epics = await openEpics(dir, ["--metadata-field", `session=${orch}`]);
@@ -160,11 +181,13 @@ export async function loadSession(orch, dir) {
 export async function loadSummaries(orchs, dir) {
   const out = new Map();
   const epics = await openEpics(dir);
+  // One read of the review beads for all of them.
+  const reviews = epics.some((e) => [...orchs].includes(e.metadata.session)) ? await reviewBeads(dir) : [];
   await Promise.all([...orchs].map(async (orch) => {
     const mine = epics.filter((e) => e.metadata.session === orch);
     const epic = newestEpic(mine);
     try {
-      out.set(orch, { session: epic ? await loadEpic(epic, dir) : null, extra: Math.max(0, mine.length - 1) });
+      out.set(orch, { session: epic ? await readEpic(epic, dir, reviews, false) : null, extra: Math.max(0, mine.length - 1) });
     } catch (e) {
       if (!(e instanceof BeadsError) && !(e instanceof SyntaxError)) throw e;
     }
@@ -172,17 +195,16 @@ export async function loadSummaries(orchs, dir) {
   return out;
 }
 
-export async function loadAllSessions(dir) {
-  const epics = await openEpics(dir);
-  return Promise.all(epics.map(async (epic) => {
-    const counts = { total: 0 };
-    for (const b of await children(dir, epic.id)) {
-      counts.total++;
-      const s = b.status ?? "open";
-      counts[s] = (counts[s] ?? 0) + 1;
-    }
-    return { epic, orch: epic.metadata.session ?? null, counts };
-  }));
+// ponytail: every bead in one answer (2.5 MB at 1000 beads; exec cuts at 8 MiB). Past ~3000, add --created-after.
+export async function loadFleet(dir) {
+  const [rows, acts] = await Promise.all([
+    bdJson(dir, ["list", "--all", "--limit", "0", "--brief", "--flat"]),
+    // Reading every comment to know when a session ended and which harness ran would be 10 MB; without `bd sql` the list
+    // shows bead dates and unknown harnesses.
+    bdJson(dir, ["sql", "--readonly", "SELECT issue_id AS id, MAX(created_at) AS last, MAX(CASE WHEN text LIKE 'event=dispatched%' THEN SUBSTRING_INDEX(text, '\n', 1) END) AS sent FROM comments GROUP BY issue_id"])
+      .catch((e) => { if (e instanceof BeadsError || e instanceof SyntaxError) return []; throw e; }),
+  ]);
+  return { rows: rows.map(toBead), acts: Object.fromEntries(acts.map((a) => [a.id, { last: Date.parse(a.last ?? "") || 0, harness: / kind=(\S+)/.exec(a.sent ?? "")?.[1] ?? null }])) };
 }
 
 export async function epicState(dir, id) {

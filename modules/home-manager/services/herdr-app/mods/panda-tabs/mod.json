@@ -10,6 +10,11 @@
       "title": "Agents panel",
       "command": "panda-tabs.fleet",
       "words": "agents fleet tree workers sub-agents beads orchestrator panel"
+    },
+    {
+      "title": "Fleet view",
+      "command": "panda-tabs.expand",
+      "words": "fleet sessions beads board map timeline orchestrator agents history expand"
     }
   ]
 }

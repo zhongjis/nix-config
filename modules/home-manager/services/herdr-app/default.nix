@@ -209,10 +209,9 @@ in {
     mods = {
       panda-focus = "${./mods}/panda-focus";
       panda-subagents = "${./mods}/panda-subagents";
-      # Agents panel: the focused agent's workers and their beads as a tree, in herdr-panda's right panel.
+      # Agents panel: the focused agent's workers and their beads as a tree, in herdr-panda's right panel. Expanded over
+      # the work area it is Fleet view: every session, its beads and agents (map or timeline).
       fleet = "${./mods}/fleet";
-      # Beads board: open session epics, a session's blocks graph, and each bead's remote, local and session facts (a tab).
-      beads = "${./mods}/beads";
       # Herdr's `spaces` mod as one calm line per space: PR status dot, ahead/behind, repo and branch on hover.
       panda-spaces = "${./mods}/panda-spaces";
       # panda-spaces' right-click menu on a worktree without a space.

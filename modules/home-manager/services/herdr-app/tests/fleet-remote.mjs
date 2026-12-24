@@ -1,9 +1,18 @@
-// Beads view remote state (mods/beads/remote.js): where a tracker token may go, token refresh, Linear errors.
+// Fleet view remote state (mods/fleet/remote.js): where a tracker token may go, token refresh, Linear errors.
 // remote.js imports nothing from "herdr"; the token reader, bd's jira.url and fetch are stubs. Made-up hosts only.
-// Run: node modules/home-manager/services/herdr-app/tests/beads-remote.mjs
+// Run: node modules/home-manager/services/herdr-app/tests/fleet-remote.mjs
 import assert from "node:assert/strict";
-import { Remote } from "../mods/beads/remote.js";
-import { remoteRef } from "../mods/beads/layout.js";
+import { Remote, remoteRef } from "../mods/fleet/remote.js";
+
+// remoteRef: provider, key, Jira base with and without a context path
+assert.deepEqual(remoteRef("https://linear.app/example-org/issue/abc-12/some-title"), { provider: "linear", key: "ABC-12", base: null, url: "https://linear.app/example-org/issue/abc-12/some-title" });
+assert.equal(remoteRef("https://linear.app/example-org/project/some-project-0a1b").key, null);
+assert.equal(remoteRef("https://jira.example.com/browse/ABC-12").base, "https://jira.example.com");
+assert.equal(remoteRef("https://example.com/jira/browse/ABC-12?x=1").base, "https://example.com/jira");
+assert.equal(remoteRef("https://example.com/jira/browse/ABC-12?x=1").provider, "jira");
+assert.equal(remoteRef("https://example.com/other/ABC-12").provider, null);
+assert.equal(remoteRef("ABC-12"), null);
+assert.equal(remoteRef(undefined), null);
 
 const JIRA_REF = "https://tracker.example/browse/ABC-12";
 const LINEAR_REF = "https://linear.app/example-org/issue/ABC-12/some-title";
@@ -163,4 +172,4 @@ for (const [label, ref, opts] of plain) {
   assert.equal(bad.reads.length, 2);
 }
 
-console.log("beads-remote: ok");
+console.log("fleet-remote: ok");

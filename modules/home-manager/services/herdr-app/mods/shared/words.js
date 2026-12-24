@@ -1,4 +1,4 @@
-// One vocabulary for every agent surface (Agents panel, rail, popup, beads view). Pure: imports nothing.
+// One vocabulary for every agent surface (Agents panel, rail, popup, Fleet view). Pure: imports nothing.
 //
 // API
 //   AGENT_WORDS                  { working, blocked, done, idle, hibernated, ended, failed } -> word

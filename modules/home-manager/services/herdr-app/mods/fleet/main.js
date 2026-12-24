@@ -12,7 +12,8 @@
 // Keys: fleet.focus gives the panel the keyboard; ↑↓ move between cards (also inside the detail), Enter opens, Esc and ←
 // close; in a detail, a puts the keyboard in the answer field, f focuses or p peeks at the worker, r revives it, o opens
 // the PR. Shared "fleet.open" ({ orch, epic, bead, at }) draws that orchestrator and opens the task, whatever is focused.
-// fleet.fixture / fleet.live switch sample and live data.
+// fleet.fixture / fleet.live switch sample and live data. fleet.expand (the Expand buttons; shared "fleet.wide" { at } from
+// panda-tabs' key and palette) turns the panel into Fleet view (wide.js) over the whole work area, and back.
 // Motion is native: pulses along the spine and a card's flash (.transition). Timers are for data and for ending a
 // pulse, never for animation.
 
@@ -33,6 +34,8 @@ import {
 } from "./model.js";
 import { fixtureSession, fixtureTerms, fixtureHibernated } from "./fixtures.js";
 import { timelineView } from "./timeline.js";
+import { expand, collapse, isExpanded, panelShows } from "./panel.js";
+import { Wide } from "./wide.js";
 import {
   META, BODY, NAME, ME, palette, tint, mono, agentColor, turnColor, glyph, tile, badge, keyChip, turnChip, prChip, button,
   section, strip, ciMark,
@@ -58,14 +61,6 @@ const ARM = 22, ANCHOR = 23, GAP = 10;
 
 const hcSafe = (args) => hc(args).catch((e) => ({ code: 1, stdout: "", stderr: e instanceof Error ? e.message : String(e) }));
 const firstLine = (s) => (s ?? "").split("\n").find((l) => l.trim())?.trim() ?? "";
-
-// A layout node by id, in layout()'s tree (clicks included: a selected stack child is its `active`).
-function findNode(node, id) {
-  if (!node || typeof node !== "object") return null;
-  if (node.id === id) return node;
-  for (const c of Array.isArray(node.children) ? node.children : []) { const f = findNode(c, id); if (f) return f; }
-  return null;
-}
 
 // "Review r1 · closed"; parallel reviewers of one round each name themselves ("Review r1 · r-abc-codex · closed").
 const reviewLabel = (task, r) => {
@@ -139,6 +134,15 @@ export default class Fleet extends View {
     this.pendingOpen = null;
     this.clock = new Clock((address) => this.fetchMs(address));
     this.keys = cx.focus_handle();
+    this.wide = new Wide({
+      peek: (address) => this.peek(address),
+      focusTerm: (address) => { collapse(); this.focusTerm(address); },
+      reach: (address) => reachOf(address, panes(), null),
+      openPr: (ref, cx) => { const pr = prFor(shared("panda-spaces.prs"), ref); if (pr) collapse(); this.openPr(pr, ref, cx); },
+      answer: (orch, epic, bead) => { collapse(); setShared("fleet.open", { orch, epic, bead, at: Date.now() }); },
+      revive: (row, cx) => this.reviveRow(row, cx),
+    }, cx);
+    this.wideAt = 0;
     this.answer = InputState.new({ placeholder: "Your answer…" });
     this.answer.on("submit", (_e, cx) => this.submit(cx));
     // A draft belongs to the question on screen while it is typed: editing it binds it to that question.
@@ -148,12 +152,16 @@ export default class Fleet extends View {
     if (checking()) return;
     // A hidden copy keeps running (the stack's other child, another tab): poll only while this one shows.
     cx.timer.every(POLL, (cx) => {
-      if (this.mode === "live" && window()?.visible && this.isShown() && this.orchAddr) this.loadSession(cx, this.orchAddr);
+      if (!window()?.visible || !this.isShown()) return;
+      if (isExpanded(layout())) this.wide.refresh(cx);
+      else if (this.mode === "live" && this.orchAddr) this.loadSession(cx, this.orchAddr);
     });
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
         if (c === "fixture" || c === "live") this.setMode(c, cx);
+        else if (c === "expand") this.toggleWide(cx);
+        else if (c === "focus" && isExpanded(layout())) this.wide.keys.focus();
         else if (c === "focus") {
           // The ring needs a card: the first that wants you, else the first.
           if (!this.cursor || !this.nav.ids.includes(this.cursor)) this.cursor = [...(this.nav.you ?? [])][0] ?? this.nav.ids[0] ?? null;
@@ -172,11 +180,7 @@ export default class Fleet extends View {
   }
 
   // Whether the right panel shows, with this block picked.
-  isShown() {
-    const root = layout(), body = findNode(root, BODY_ID);
-    const active = body?.active ?? (Array.isArray(body?.children) ? body.children[0]?.id : null);
-    return findNode(root, PANEL)?.hidden !== true && active === SELF;
-  }
+  isShown() { return panelShows(layout(), SELF); }
 
   // The drawn orchestrator's newest open epic and its tasks, with the login shell's BEADS_DIR (older open epics are
   // only counted). On failure the cards keep what they had and the header says why. One read per address at a time.
@@ -199,6 +203,19 @@ export default class Fleet extends View {
       this.loading.delete(address);
       cx.notify();
     });
+  }
+
+  // Fleet view, on the drawn orchestrator's session (the session list without one).
+  toggleWide(cx) {
+    if (isExpanded(layout())) { collapse(); return; }
+    this.wide.enter(this.orchAddr ? this.data.get(this.orchAddr)?.session?.epic.id ?? null : null, cx);
+    expand();
+  }
+
+  renderWide(cx) {
+    const terms = coreTerminals(), listed = new Map(agents().map((a) => [a.address, a.status])), hibernated = shared(HIBERNATED) ?? [];
+    const sig = JSON.stringify([terms.map((k) => [k.address, k.name, k.state, k.status, k.report?.msg, listed.get(k.address)]), hibernated.map((h) => h.address)]);
+    return this.wide.render(cx, palette(), { now: Date.now(), terms, listed, hibernated, sig });
   }
 
   setMode(mode, cx) {
@@ -348,6 +365,12 @@ export default class Fleet extends View {
   // ----- render ----------------------------------------------------------------------------------------------------
 
   render(cx) {
+    const ask = shared("fleet.wide");
+    if (ask?.at && ask.at !== this.wideAt) {
+      this.wideAt = ask.at;
+      if (Date.now() - ask.at < OPEN_WAIT) cx.timer.after(0, (cx) => this.toggleWide(cx));
+    }
+    if (isExpanded(layout()) && this.isShown()) return this.renderWide(cx);
     const t = palette(), now = Date.now();
     const fixture = this.mode === "fixture";
     const agentList = agents(), terms = coreTerminals();
@@ -513,7 +536,7 @@ export default class Fleet extends View {
       .child("Pick a card to see its detail here.");
   }
 
-  footer({ t, fixture }) {
+  footer({ t, fixture, view }) {
     const keys = this.typing ? "Enter sends · Esc leaves the field"
       : this.openId ? `↑↓ cards · Esc or ← closes${this.shownDetail?.hint ? ` · ${this.shownDetail.hint}` : ""}`
         : "↑↓ cards · Enter opens · Esc or ← closes";
@@ -521,7 +544,10 @@ export default class Fleet extends View {
       .rounded_bl(9).rounded_br(9).bg(t.chrome).text_size(META).text_color(t.muted)
       .child(div().min_w(0).truncate().child(keys))
       .child(div().flex_1())
-      .when(fixture, (el) => el.child(div().flex_none().child("Sample data")));
+      .when(fixture, (el) => el.child(div().flex_none().child("Sample data")))
+      // An orchestrator's header has the button; every other view reaches the sessions from here.
+      .when(!view, (el) => el.child(h_flex().id("sessions").flex_none().gap(5).items_center().cursor_pointer().role("button").accessibility_label("All sessions")
+        .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => this.toggleWide(cx)).child(svg(`${ME}/expand.svg`).size(11).text_color(t.muted)).child("Sessions")));
   }
 
   // The drawn agent: its tile, name, state and how long it has held it; under it, for an orchestrator, its session.
@@ -559,7 +585,7 @@ export default class Fleet extends View {
         : `${under.length} under it${under.filter((c) => c.status === "working" || c.status === "running").length ? ` · ${under.filter((c) => c.status === "working" || c.status === "running").length} working` : ""}`;
     const row = h_flex().pb(12).gap(8).items_center().text_size(META).text_color(t.muted)
       .child(div().flex_1().min_w(0).truncate().text_color(sum?.you ? t.foreground : t.muted).child(subline))
-      .when(Boolean(view), (el) => el.child(button(t, "board", "Board", { h: 24, onClick: () => run("tab.new", { mod: "beads", name: "Beads", props: { epic: view?.epic.id } }) })))
+      .when(Boolean(view), (el) => el.child(button(t, "expand", "Expand", { h: 24, onClick: (cx) => this.toggleWide(cx) })))
       .when(Boolean(view) && Boolean(loaded?.extra), (el) => el.child(div().flex_none().child(`+${loaded?.extra} more epic${loaded?.extra === 1 ? "" : "s"}`)));
     return v_flex().id("fleet-header").flex_none().px(16).border_b_1().border_color(t.border).bg(t.chrome)
       .child(top).when(Boolean(bar), (el) => el.child(bar)).child(row);

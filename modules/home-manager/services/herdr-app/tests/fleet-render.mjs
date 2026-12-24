@@ -64,7 +64,7 @@ let answerText = "";
 const inputOn = {};
 const input = { on(ev, fn) { inputOn[ev] = fn; }, value: () => answerText, set_value(v) { answerText = v; }, focus() {} };
 const type = (text) => { answerText = text; inputOn.change?.({}, cx); };
-const layoutTree = { id: "root", children: [{ id: "panel", hidden: false, children: [] }, { id: "panel-body", active: "fleet", children: [] }] };
+const layoutTree = { id: "root", children: [{ id: "main", hidden: false, children: [] }, { id: "panel", hidden: false, children: [] }, { id: "panel-body", active: "fleet", children: [] }] };
 
 // The bead the answer is checked against, as `bd show <id> --include-comments --json` gives it.
 const bdShow = (id) => [{ id, status: "in_progress", metadata: { blocked_reason: "needs-user" }, comments: [
@@ -74,7 +74,13 @@ const bdShow = (id) => [{ id, status: "in_progress", metadata: { blocked_reason:
 const herdr = {
   agents: () => w.agents, terminals: () => w.terminals, spaces: () => [{ id: "s1", name: "repo", tabs: [{ id: "tab-1", name: "one" }, { id: "tab-2", name: "two" }] }],
   panes: () => w.panes, focused: () => w.focused, layout: () => layoutTree, window: () => ({ visible: true, active: true, platform: "linux" }),
-  shared: (k) => w.shared[k] ?? null, setShared: (k, v) => { w.shared[k] = v; }, run: (...a) => { w.runs.push(a); return null; },
+  shared: (k) => w.shared[k] ?? null, setShared: (k, v) => { w.shared[k] = v; }, run: (...a) => {
+    w.runs.push(a);
+    const node = layoutTree.children.find((k) => k.id === a[1]?.id);
+    if (node && a[0] === "layout.hide") node.hidden = true;
+    if (node && a[0] === "layout.show") node.hidden = false;
+    return null;
+  },
   notify: (n) => w.notes.push(n), checking: () => false, nextCommand: () => new Promise(() => {}),
   theme: () => ({ foreground: "#ffffff", background: "#000000", muted: "#aaaaaa", blocked: "#ff0000", accent: "#0000ff", working: "#00ff00",
     done: "#00aa00", border: "#333333", input: "#444444", raised: "#222222", canvas: "#111111", chrome: "#111111", popover: "#111111",
@@ -88,10 +94,10 @@ const herdr = {
     return { code: 0, stdout: "[]", stderr: "" };
   },
 };
-const gpui = { View: class {}, div: element, svg: element, image: element };
-const base = { v_flex: element, h_flex: element, Input: { new: () => element() }, InputState: { new: () => input }, ScrollHandle: { new: scroll } };
+const gpui = { View: class {}, div: element, svg: element, image: element, PathBuilder: { stroke: element, fill: element } };
+const base = { v_flex: element, h_flex: element, Input: { new: () => element() }, InputState: { new: () => input }, ScrollHandle: { new: scroll }, TextView: new Proxy({}, { get: () => element }) };
 
-const context = vm.createContext({ console, Date, JSON, Math, Promise, Map, Set, WeakMap, Number, String, Object, Array, Error, URL, RegExp });
+const context = vm.createContext({ window: { paint_path: element }, console, Date, JSON, Math, Promise, Map, Set, WeakMap, Number, String, Object, Array, Error, URL, RegExp });
 const synth = (exports) => new vm.SyntheticModule(Object.keys(exports), function () { for (const [k, v] of Object.entries(exports)) this.setExport(k, v); }, { context });
 const natives = { herdr: synth(herdr), "gpui-kit": synth(gpui), "gpui-base": synth(base) };
 const cache = new Map();
@@ -308,5 +314,50 @@ fleet.width = 368;
 fleet.open("b2", cx);
 tree = render();
 assert.ok(find(tree, "focus-r1-r-abc-2-b2"), "the id names the reviewer");
+
+// ----- Fleet view (wide.js): Expand hides the terminals; every depth and both views draw; Esc walks back out ---------
+const wide = fleet.wide, epicRow = { ...session.epic, title: "orch: ship it", issue_type: "epic", status: "open", parent: null };
+const rows = [epicRow, ...session.beads.map((b) => ({ ...b, parent: "e1", created_at: iso(-90), issue_type: "task" })), { ...epicRow, id: "e9", title: "orch: older", metadata: { session: "Q" }, created_at: iso(-900) },
+  { id: "b9", title: "Nine", status: "closed", parent: "e9", metadata: {}, created_at: iso(-890), closed_at: iso(-800) }];
+wide.fleet = { rows, acts: {}, at: now, error: null };
+wide.whole.set("e1", { session: { ...session, deps: { b3: [{ id: "b2", type: "blocks", status: "in_progress" }] } }, at: now });
+wide.size = { w: 1400, h: 900 };
+fleet.toggleWide(cx);
+jobs.length = 0; // the refresh it asks for reads bd: not under test
+assert.equal(layoutTree.children[0].hidden, true, "the terminals are hidden");
+assert.equal(wide.Z, 1, "it opens on the orchestrator's session");
+const draw = () => { while (timers.length) timers.shift()[1](cx); return render(); };
+tree = draw(); tree = draw();
+assert.ok(find(tree, "card-b2") && find(tree, "card-b3") && find(tree, "wires"));
+const press = (key) => { wide.key(key, cx); jobs.length = 0; return draw(); };
+tree = press("v");
+assert.ok(find(tree, "axis") && !find(tree, "wires"), "the timeline");
+press("d");
+tree = press("v");
+press("down");
+tree = press("enter");
+assert.equal(wide.Z, 2);
+assert.ok(find(tree, "card-close") && texts(tree).includes("Details"), "the bead's card");
+tree = press("e");
+assert.equal(wide.Z, 3);
+for (const z of [2, 1]) { press("escape"); assert.equal(wide.Z, z); }
+press("escape"); // lets go of the bead first
+tree = press("escape");
+assert.equal(wide.Z, 0, "the session list");
+assert.ok(find(tree, "row-e1") && find(tree, "row-e9"));
+assert.equal(find(tree, "close-epic"), null);
+// A finished session whose epic is open offers Close epic, and one click never closes it.
+wide.whole.set("e9", { session: { epic: rows[3], mode: null, beads: [rows[4]], deps: {}, reviews: {}, comments: {} }, at: now });
+press("down");
+tree = press("enter");
+w.bd.length = 0;
+tree = draw();
+find(tree, "close-epic").handlers.on_click({}, cx);
+assert.equal(wide.confirm, "e9");
+assert.deepEqual([w.bd.length, jobs.length], [0, 0], "nothing runs before the second click");
+wide.confirm = null;
+press("escape");
+press("escape");
+assert.equal(layoutTree.children[0].hidden, false, "leaving the list brings the terminals back");
 
 console.log("fleet-render: ok");

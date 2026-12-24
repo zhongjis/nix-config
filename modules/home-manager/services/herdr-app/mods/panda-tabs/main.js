@@ -1,8 +1,9 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, agents, run, openOverlay, theme, window, shared, layout, settings, nextCommand, checking } from "herdr";
+import { spaces, panes, agents, run, openOverlay, theme, window, shared, setShared, focused, layout, settings, nextCommand, checking } from "herdr";
 import { namer } from "./name.js";
 import { agentWord } from "./words.js";
+import { collapse, isExpanded, panelShows } from "./panel.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -20,6 +21,14 @@ function togglePanel(id) {
   else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
 }
 
+// Fleet view: the Agents panel over the whole work area. The panel's own mod opens it, once it shows.
+function toggleFleetView() {
+  if (isExpanded(layout())) { collapse(); return; }
+  run("layout.select", { stack: "panel-body", child: "fleet" });
+  run("layout.show", { id: "panel" });
+  setShared("fleet.wide", { at: Date.now() });
+}
+
 // A tab's agent status, never by color alone: a dashed ring, a ring with a "!", or a dot, and its word on hover.
 const STATUS = {
   working: t => svg("mods/panda-tabs/working.svg").size(12).text_color(t.working),
@@ -35,11 +44,12 @@ export default class Tabs extends View {
     this.viewport = 0;
     this.strip = 0;
     this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
-    // Keys: panda-tabs.<panel> toggles a panel in this layout. Not in `herdr-app check`.
+    // Keys: panda-tabs.<panel> toggles a panel in this layout, panda-tabs.expand Fleet view. Not in `herdr-app check`.
     if (checking()) return;
     cx.spawn(async () => { for (;;) {
       const id = await nextCommand();
       if (["fleet", "files", "pr", "ci"].includes(id)) togglePanel(id);
+      else if (id === "expand") toggleFleetView();
     } });
   }
 
@@ -69,6 +79,18 @@ export default class Tabs extends View {
     if (this.panels[space.id] === now) return;
     this.panels[space.id] = now;
     localStorage.setItem("panels", JSON.stringify(this.panels));
+  }
+
+  // Fleet view hides the tab's terminals, so whatever goes to a terminal or another panel ends it: the work area is
+  // never blank, and never shows Fleet view when somebody asked for a terminal.
+  syncFleetView(root, cx) {
+    if (!isExpanded(root)) { this.wideAt = null; return; }
+    // No pane while the keyboard is in a mod.
+    const f = focused(), at = `${f?.tab?.id ?? f?.tab}|${f?.pane?.id ?? f?.pane ?? this.wideAt?.split("|")[1]}`;
+    this.wideAt ??= at;
+    if (panelShows(root, "fleet") && this.wideAt === at) return;
+    this.wideAt = null;
+    cx.timer.after(0, () => collapse());
   }
 
   /** The badge is always reachable; remote counts are informative, not launchers. */
@@ -111,7 +133,7 @@ export default class Tabs extends View {
     this.scroll = Math.max(0, Math.min(offset, this.strip - this.viewport));
   }
 
-  render() {
+  render(cx) {
     const t = theme();
     const space = spaces().find(p => p.active);
     const shown = space?.tabs ?? [];
@@ -137,7 +159,7 @@ export default class Tabs extends View {
         .on_mouse_up("left", (_e, cx) => {
           const from = this.pressed; this.pressed = null; drop(null, cx);
           if (from !== null && from !== i) run("tab.move", { id: shown[from].id, index: space.tabs.findIndex(x => x.id === c.id) + 1 });
-          else run("tab.select", { id: c.id });
+          else { collapse(); run("tab.select", { id: c.id }); }
         })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(target, el => el.child(div().absolute().top(5).bottom(5).w(2).rounded(1).bg(t.accent).when(this.pressed < i, x => x.right(1)).when(this.pressed > i, x => x.left(1))))
@@ -157,6 +179,7 @@ export default class Tabs extends View {
     const panel = find(root, "panel"), body = find(root, "panel-body");
     const enabled = (shared("workspace.panels") ?? ["files"]).filter(id => id !== "changes");
     this.syncPanel(space, panel, body, enabled);
+    this.syncFleetView(root, cx);
     if (this.scrollSpace !== space?.id) { this.scrollSpace = space?.id; this.scroll = 0; }
     // The strip takes vertical wheels too; move the clipped row, never the selection.
     const zoom = settings().zoom;

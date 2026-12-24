@@ -118,7 +118,8 @@
                   "gap": 8,
                   "lone": true
                 }
-              }
+              },
+              "min": 320
             },
             {
               "id": "panel",
@@ -173,7 +174,6 @@
                 "px": 368
               },
               "min": 280,
-              "max": 900,
               "border": {
                 "width": 1,
                 "color": "border"

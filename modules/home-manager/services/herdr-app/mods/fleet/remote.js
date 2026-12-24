@@ -13,7 +13,23 @@
 //
 // Imports nothing from "herdr" (node tests load it); main.js hands in what it needs:
 //   new Remote({ token(name) -> Promise<string>, jiraUrl() -> Promise<string>, fetch, now? })
-import { remoteRef } from "./layout.js";
+const KEY = "[A-Za-z][A-Za-z0-9]*-\\d+";
+const URL_PARTS = /^(https?:\/\/[^/\s?#]+)(\/[^?#\s]*)?/;
+
+// external_ref -> { provider: "linear" | "jira" | null, key: "ABC-12" | null, base: the Jira site | null, url } | null.
+export function remoteRef(ref) {
+  const m = URL_PARTS.exec(String(ref ?? "").trim());
+  if (!m) return null;
+  const [, origin, path = ""] = m;
+  const host = origin.replace(/^https?:\/\//, "").toLowerCase();
+  if (host === "linear.app" || host.endsWith(".linear.app")) {
+    const key = new RegExp(`/issue/(${KEY})(?=[/?#]|$)`).exec(path)?.[1];
+    return { provider: "linear", key: key ? key.toUpperCase() : null, base: null, url: m[0] };
+  }
+  const browse = new RegExp(`^(.*)/browse/(${KEY})(?=[/?#]|$)`).exec(path);
+  if (browse) return { provider: "jira", key: browse[2].toUpperCase(), base: origin + browse[1], url: m[0] };
+  return { provider: null, key: new RegExp(`/(${KEY})(?=[/?#]|$)`).exec(path)?.[1]?.toUpperCase() ?? null, base: null, url: m[0] };
+}
 
 const TTL = 5 * 60 * 1000, ERROR_TTL = 60 * 1000, STUCK = 30 * 1000;
 const VARIABLES = { linear: "LINEAR_API_KEY", jira: "JIRA_TOKEN" };

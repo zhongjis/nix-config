@@ -27,7 +27,7 @@ globalThis.__herdr = {
   },
 };
 const bdjs = await import(`data:text/javascript;base64,${Buffer.from(src).toString("base64")}`);
-const { loadSession, loadSummaries, liveHold, newestEpic, bdConfig } = bdjs;
+const { loadSession, loadSummaries, loadFleet, loadEpic, liveHold, newestEpic, bdConfig } = bdjs;
 
 const at = (min) => new Date(Date.parse("2026-01-01T00:00:00Z") + min * 60000).toISOString();
 const comment = (id, text, min, author = "o-O") => ({ id, text, created_at: at(min), author });
@@ -48,7 +48,7 @@ function fakeDb() {
       { id: "b4", title: "Four", status: "in_progress", assignee: "w-four", metadata: { blocked_reason: "needs-user" } },
     ],
     "e-old": [{ id: "x1", title: "Old", status: "open", metadata: {} }],
-    b3: [{ id: "rv1", title: "Review b3 round 1", assignee: "r-three", status: "in_progress", metadata: {} }],
+    b3: [{ id: "rv1", title: "Review b3 round 1", assignee: "r-three", status: "in_progress", metadata: { review_task: "b3" } }],
   };
   const comments = {
     "e-new": [comment("m1", "event=mode flags=--auto max=2", 100)],
@@ -60,7 +60,8 @@ function fakeDb() {
     rv1: [comment("c9", "event=dispatched agent=r-three terminal=R3", 121)],
   };
   const deps = { b2: [{ id: "b1", dependency_type: "blocks", status: "closed" }, { id: "e-new", dependency_type: "parent-child" }] };
-  return { epics, tasks, comments, deps, config: { "jira.url": "https://tracker.example" } };
+  return { epics, tasks, comments, deps, config: { "jira.url": "https://tracker.example" },
+    sql: [{ id: "b1", last: at(101), sent: "event=dispatched agent=w-one kind=pi terminal=W1" }, { id: "b2", last: at(110), sent: null }] };
 }
 const all = () => [...db.epics, ...Object.values(db.tasks).flat()];
 function bd(argv) {
@@ -72,6 +73,9 @@ function bd(argv) {
     return db.epics.filter((e) => !field || `session=${e.metadata.session}` === field);
   }
   if (cmd === "list" && opt("--parent")) return db.tasks[opt("--parent")] ?? [];
+  if (cmd === "list" && opt("--has-metadata-key")) return all().filter((b) => b.metadata[opt("--has-metadata-key")]);
+  if (cmd === "list" && rest.includes("--flat")) return all();
+  if (cmd === "sql") return db.sql;
   if (cmd === "show") {
     const ids = rest.filter((x) => !x.startsWith("--"));
     return ids.map((id) => ({ ...all().find((b) => b.id === id), dependencies: db.deps[id] ?? [],
@@ -92,9 +96,21 @@ assert.equal(session.beads[1].metadata.pr_url, "https://example.test/o/r/pull/2"
 assert.deepEqual(session.deps.b2, [{ id: "b1", type: "blocks", status: "closed" }]);
 assert.deepEqual(session.reviews.b3.map((r) => r.id), ["rv1"]);
 assert.equal(session.comments.b4[2].id, "c8", "comments keep their ids");
-// Cost: the epic list, the children, one list per task under review, one batched show (deps and comments together).
-assert.deepEqual(calls.map((c) => c.slice(0, 2).join(" ")), ["list --type", "list --parent", "list --parent", "show e-new"]);
+// Cost: the epic list, the review beads, the children, one batched show (deps and comments together).
+assert.deepEqual(calls.map((c) => c.slice(0, 2).join(" ")), ["list --type", "list --has-metadata-key", "list --parent", "show e-new"]);
 assert.ok(calls.at(-1).includes("--include-comments") && calls.at(-1).includes("rv1"));
+
+// Fleet view's reads: every bead with its comments' last act and harness, then one epic whole (a closed task's reviews too).
+const fleet = await loadFleet("/beads");
+assert.equal(fleet.rows.length, all().length);
+assert.deepEqual(fleet.acts, { b1: { last: Date.parse(at(101)), harness: "pi" }, b2: { last: Date.parse(at(110)), harness: null } });
+db.tasks.b3[0].metadata.review_task = "b1";
+const rv = fleet.rows.map((r) => (r.id === "rv1" ? { ...r, metadata: { review_task: "b1" } } : r));
+assert.deepEqual((await loadEpic(session.epic, "/beads", rv)).reviews.b1.map((r) => r.id), ["rv1"]);
+assert.deepEqual((await loadEpic(session.epic, "/beads")).reviews, {}, "the panel leaves a closed task's reviews out");
+db.sql = undefined;
+assert.deepEqual((await loadFleet("/beads")).acts, {}, "without bd sql the list still loads");
+db = fakeDb();
 
 // The rail's read and the panel's read agree, through the same rows.
 const ctx = {
