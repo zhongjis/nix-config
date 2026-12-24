@@ -780,7 +780,7 @@ export default class CiDash extends View {
     else if (this.tab === "dispatch") body = this.dsp.view(t);
     else body = this.detail ? this.detailView(t) : this.runsView(t);
 
-    return v_flex().id("ci-dash").size_full().min_h(0).rounded(this.props.panel ? 0 : 10).overflow_hidden().bg(t.background).when(!this.props.panel, (el) => el.border_1().border_color(t.border)).when(Boolean(this.props.panel), (el) => el.border_t(1).border_b(1).border_color(t.border)).text_color(t.foreground).text_size(13)
+    return v_flex().id("ci-dash").size_full().min_h(0).rounded(this.props.panel ? 9 : 10).overflow_hidden().bg(t.background).when(!this.props.panel, (el) => el.border_1().border_color(t.border)).text_color(t.foreground).text_size(13)
       .track_focus(this.handle).on_key_down((e, cx) => this.onKey(e, cx)).on_mouse_down("left", () => this.handle.focus())
       .child(this.header(t))
       .child(body)

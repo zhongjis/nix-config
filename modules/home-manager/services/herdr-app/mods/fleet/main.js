@@ -478,7 +478,7 @@ export default class Fleet extends View {
     this.shownDetail = null;
     const frame = v_flex().id("fleet").track_focus(this.keys).on_key_down((e, cx) => this.onKey(e, cx))
       .on_size_change((sz, cx) => { if (Math.abs(sz.width - this.width) > 1) { this.width = sz.width; cx.notify(); } })
-      .size_full().min_w(0).bg(t.canvas).text_color(t.foreground).text_size(BODY);
+      .size_full().min_w(0).rounded(9).bg(t.canvas).text_color(t.foreground).text_size(BODY);
     if (!roots.length) return frame.child(this.empty(t)).child(this.footer(ui));
     if (!root) {
       return frame.child(div().p(16).text_size(BODY).line_height("20px").text_color(t.muted)
@@ -518,7 +518,7 @@ export default class Fleet extends View {
       : this.openId ? `↑↓ cards · Esc or ← closes${this.shownDetail?.hint ? ` · ${this.shownDetail.hint}` : ""}`
         : "↑↓ cards · Enter opens · Esc or ← closes";
     return h_flex().id("fleet-footer").h(30).flex_none().px(16).gap(16).items_center().border_t_1().border_color(t.border)
-      .bg(t.chrome).text_size(META).text_color(t.muted)
+      .rounded_bl(9).rounded_br(9).bg(t.chrome).text_size(META).text_color(t.muted)
       .child(div().min_w(0).truncate().child(keys))
       .child(div().flex_1())
       .when(fixture, (el) => el.child(div().flex_none().child("Sample data")));

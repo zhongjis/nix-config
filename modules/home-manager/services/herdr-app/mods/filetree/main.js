@@ -1085,7 +1085,7 @@ export default class FileTree extends View {
     ];
 
     const root = v_flex().id(NAME).size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13)
-      .when(panel, (el) => el.border_t(1).border_b(1).border_color(t.border))
+      .when(panel, (el) => el.rounded(9))
       .track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .on_size_change((size, cx) => {
         if (size.width > 0 && size.height > 0) setShared(`${NAME}.tree-laid-out`, (shared(`${NAME}.tree-laid-out`) ?? 0) + 1);

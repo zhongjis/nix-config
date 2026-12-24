@@ -832,7 +832,7 @@ export default class PrFlow extends View {
     const t = theme();
     // In the layout's side panel it sits flush: the panel draws the frame.
     const panel = Boolean(props()?.panel);
-    const shell = v_flex().size_full().min_h(0).rounded(panel ? 0 : 10).overflow_hidden().bg(t.background).when(!panel, (e) => e.border_1().border_color(t.border)).when(panel, (e) => e.border_t(1).border_b(1).border_color(t.border)).text_color(t.foreground).text_size(13);
+    const shell = v_flex().size_full().min_h(0).rounded(panel ? 9 : 10).overflow_hidden().bg(t.background).when(!panel, (e) => e.border_1().border_color(t.border)).text_color(t.foreground).text_size(13);
     // A pane already has Herdr's own frame around it.
     if (this.viewer) return v_flex().size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13).child(this.renderViewer(t, cx));
     if (this.stale) { this.stale = false; this.tick(cx); }
