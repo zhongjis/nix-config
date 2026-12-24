@@ -41,6 +41,7 @@ export const KNOWN_KEYS = [
 ];
 
 const KEY = "[a-z][a-z0-9_-]*";
+const EVENT = new RegExp(`^event=(${KEY})(?: |$)`), FIRST_KEY = new RegExp(`^(${KEY})=`), KNOWN = new RegExp(` (${KEY})=`, "g"), KNOWN_SET = new Set(KNOWN_KEYS);
 
 const ESCAPES = { "\\": "\\", '"': '"', n: "\n", r: "\r", t: "\t" };
 
@@ -58,20 +59,19 @@ function quoted(tail, from) {
 
 export function parseEvent(comment) {
   const [first = "", ...rest] = String(comment?.text ?? "").split("\n");
-  const m = new RegExp(`^event=(${KEY})(?: |$)`).exec(first);
+  const m = EVENT.exec(first);
   if (!m) return null;
   const tail = first.slice(m[0].length);
-  const anyKey = new RegExp(`^(${KEY})=`), known = new RegExp(` (${KEY})=`, "g");
   // The next field start at or after `pos`: any key right at `pos` when `head` (the first token, or after a quoted
   // value), else a known key after a space.
   const next = (pos, head) => {
     if (head) {
-      const h = anyKey.exec(tail.slice(pos));
+      const h = FIRST_KEY.exec(tail.slice(pos));
       if (h) return { key: h[1], at: pos, from: pos + h[0].length };
     }
-    known.lastIndex = Math.max(0, pos - 1);
-    for (let s = known.exec(tail); s; s = known.exec(tail)) {
-      if (s.index >= pos - 1 && KNOWN_KEYS.includes(s[1])) return { key: s[1], at: s.index, from: s.index + s[0].length };
+    KNOWN.lastIndex = Math.max(0, pos - 1);
+    for (let s = KNOWN.exec(tail); s; s = KNOWN.exec(tail)) {
+      if (s.index >= pos - 1 && KNOWN_SET.has(s[1])) return { key: s[1], at: s.index, from: s.index + s[0].length };
     }
     return null;
   };

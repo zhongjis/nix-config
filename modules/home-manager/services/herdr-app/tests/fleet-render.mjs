@@ -10,6 +10,7 @@ import vm from "node:vm";
 // ----- stand-ins ---------------------------------------------------------------------------------------------------
 // A gpui element: records its id, children, handlers, whether it scrolls and its max height; every other builder call
 // returns it.
+const used = new WeakSet();
 function element() {
   const node = { key: null, items: [], handlers: {}, scrolls: false, maxH: null };
   const proxy = new Proxy(node, {
@@ -17,6 +18,9 @@ function element() {
       if (key === Symbol.toPrimitive) return () => 0;
       if (key in target) return target[key];
       return (...args) => {
+        // As in the app: an element that was given to a parent can't be used again.
+        if (used.has(proxy)) throw new Error(`.${String(key)}() on an element already added to a parent`);
+        for (const c of key === "child" ? [args[0]] : key === "children" ? [...args[0]] : []) if (c && typeof c === "object") used.add(c);
         if (key === "when") { if (args[0]) args[1](proxy); } else if (key === "child") node.items.push(args[0]);
         else if (key === "children") node.items.push(...args[0]);
         else if (key === "id") node.key = args[0];
@@ -43,17 +47,22 @@ const now = Date.parse("2026-01-01T12:00:00Z");
 const iso = (min) => new Date(now + min * 60000).toISOString();
 const w = {
   shared: {}, focused: { agent: "X", tab: "tab-1" }, runs: [], hc: [], notes: [], bd: [],
-  agents: [], terminals: [], panes: [], liveQuestion: "c-q2",
+  agents: [], terminals: [], panes: [], liveQuestion: "c-q2", mark: "m1",
 };
+class Nested { constructor(view) { this.view = view; } }
 let inRender = false, notifies = 0;
+const drawn = [];
 const jobs = [], timers = [];
 const cx = {
-  notify() { if (inRender) throw new Error("cx.notify() during render"); notifies++; },
+  notify(view) { if (inRender) throw new Error("cx.notify() during render"); notifies++; drawn.push(view); },
   spawn: (fn) => { jobs.push(fn); },
   timer: { every: () => ({}), after: (ms, fn) => { timers.push([ms, fn]); return { cancel() {} }; } },
   focus_handle: () => ({ focus() {}, is_focused: () => false }),
   stop_propagation() { cx.stopped = true; },
   open_url(url) { w.runs.push(["open_url", url]); },
+  sleep: async () => {},
+  // A view inside the mod: drawn when it is asked for, never by its parent's render.
+  new: (Class, props) => { const view = new Class(); view.init(props, cx); return new Nested(view); },
 };
 const drain = async () => { while (jobs.length) await jobs.shift()(cx); };
 // Every scroll handle records the items it was asked to reveal.
@@ -90,6 +99,7 @@ const herdr = {
   exec: async (cmd, args) => {
     const argv = cmd === "/usr/bin/env" ? args.slice(2) : args;
     w.bd.push(argv);
+    if (argv[0] === "sql" && argv[2].includes("DOLT_HASHOF_DB")) return { code: 0, stdout: JSON.stringify([{ mark: w.mark }]), stderr: "" };
     if (argv[0] === "show") return { code: 0, stdout: JSON.stringify(bdShow(argv[1])), stderr: "" };
     return { code: 0, stdout: "[]", stderr: "" };
   },
@@ -146,7 +156,7 @@ jobs.length = 0; // init's command loop waits on nextCommand() forever: not unde
 fleet.data.set("O", { session, extra: 0, error: null, at: now });
 fleet.beadsDir = "/beads";
 fleet.askedFor = "O"; fleet.wasShown = true;
-const render = () => { inRender = true; try { return fleet.render(cx); } finally { inRender = false; } };
+const render = () => { inRender = true; try { const out = fleet.render(cx); return out instanceof Nested ? out.view.render(cx) : out; } finally { inRender = false; } };
 
 // Another agent (X) has the focus; a fleet.open for O's task b2 arrives.
 w.shared["fleet.open"] = { orch: "O", epic: "e1", bead: "b2", at: Date.now() };
@@ -329,10 +339,42 @@ assert.equal(wide.Z, 1, "it opens on the orchestrator's session");
 const draw = () => { while (timers.length) timers.shift()[1](cx); return render(); };
 tree = draw(); tree = draw();
 assert.ok(find(tree, "card-b2") && find(tree, "card-b3") && find(tree, "wires"));
+// An agent's news reaches the view when it shows something else, not at every redraw of the mod.
+render();
+timers.length = 0;
+render();
+assert.ok(!timers.some(([ms]) => ms === 0), "nothing changed: no redraw is asked for");
+w.terminals[4].status = "idle";
+render();
+assert.ok(timers.some(([ms]) => ms === 0), "a changed state is drawn next");
+w.terminals[4].status = "working";
+draw();
+// A refresh reads the beads only when the database's mark moved.
+const refresh = async () => { w.bd.length = jobs.length = 0; wide.reading = false; wide.refresh(cx); await drain(); return w.bd.filter((a) => a[0] === "list").length; };
+const kept = [wide.fleet, wide.whole.get("e1")];
+wide.fleet = { ...wide.fleet, mark: "m1" };
+wide.whole.set("e1", { ...wide.whole.get("e1"), mark: "m1" });
+assert.equal(await refresh(), 0, "the same mark: no list is read");
+assert.ok(w.bd.some((a) => a[0] === "sql"), "only the mark");
+w.mark = "m2";
+assert.ok(await refresh() > 0, "another mark: it is read again");
+w.mark = null;
+assert.ok(await refresh() > 0, "no mark: always read");
+[wide.fleet] = kept;
+wide.whole.set("e1", kept[1]);
+timers.length = 0;
+wide.sessions(cx, true);
+draw(); tree = draw();
 const press = (key) => { wide.key(key, cx); jobs.length = 0; return draw(); };
 tree = press("v");
 assert.ok(find(tree, "axis") && !find(tree, "wires"), "the timeline");
 press("d");
+// Pointing at another row draws the two small layers again, not the rows.
+drawn.length = 0;
+wide.hoverOn("b3", cx);
+assert.deepEqual(drawn.map((v) => wide.layers.includes(v)), [true, true]);
+for (const l of wide.layers) assert.ok(l.view.render().items.length > 0, "each shows the bead");
+wide.hoverOn(null, cx);
 tree = press("v");
 press("down");
 tree = press("enter");

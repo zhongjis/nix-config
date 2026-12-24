@@ -12,14 +12,16 @@
 //   bdConfig(dir, key)               `bd config get <key>`'s value, "" when unset.
 //   statusMs(address)                `hc get <address> --json`'s status_ms (number | null): the fetch for Clock.
 //   newestEpic(epics)                The session epic of a list of open epics: newest created_at, then highest id.
-//   loadEpic(epic, dir, rows?)       -> Session: one epic. Given loadFleet's `rows`, the reviews of every task (its whole
-//                                    history); without them, those of the tasks still open.
+//   loadEpic(epic, dir, rows?, again?)  -> Session: one epic. Given loadFleet's `rows`, the reviews of every task (its
+//                                    whole history); without them, those of the tasks still open. `again`: see Again.
 //   loadSession(orch, dir)           -> { session: Session | null, extra }: orchestrator terminal `orch`'s newest open
 //                                    epic in full; extra: how many older open epics it has.
 //   loadSummaries(orchs, dir)        -> Map<orch, { session, extra }> for every asked orch (session null without an
 //                                    open epic): the same read as loadSession, so the rail and the panel agree. One
 //                                    epic list for all of them; an orch whose read failed is left out of the Map.
-//   loadFleet(dir)                   -> { rows: Bead[], acts }: every bead without its text (closed ones too), and what
+//   fleetMark(dir)                   A mark of everything in the database: the same mark means nothing changed. null when
+//                                    bd can't say (no `bd sql`).
+//   loadFleet(dir, again?)           -> { rows: Bead[], acts }: every bead without its text (closed ones too), and what
 //                                    its comments say in short: acts: { [beadId]: { last: ms, harness: string | null } },
 //                                    the newest comment's time and the harness of its dispatch. For session.js listSessions.
 //   epicState(dir, id)               -> { epic: Bead, children: Bead[] } read now (Fleet view's Close check).
@@ -28,6 +30,9 @@
 //                                    { id, text } | null.
 //   closeEpic(dir, id)               `bd close <id>`; for Fleet view's confirmed click only.
 //
+//   Again    { was: Map, now: Map, pause? }: makes a repeated read cheap. A bead whose text is in `was` keeps the object
+//            made from it (so what was worked out from it still holds); `now` receives this read's texts, to pass as `was`
+//            next time. pause(): awaited now and then, so a first read doesn't hold up drawing.
 //   Bead     { id, title, status, assignee, external_ref, labels, metadata, created_at, updated_at, started_at,
 //              closed_at, parent, issue_type, description, acceptance_criteria, notes, design } (text: loadEpic's tasks only)
 //   Comment  { id, text, created_at, author }
@@ -104,12 +109,38 @@ const fail = (r) => {
   return new BeadsError(why ?? `bd exited ${r.code}`);
 };
 
-export async function bdJson(dir, args) {
+async function bdText(dir, args) {
   const r = await run(dir, [...args, "--json"]);
   if (r.code !== 0) throw fail(r);
-  const out = JSON.parse(r.stdout.trim() || "[]");
+  return r.stdout.trim() || "[]";
+}
+
+const listOf = (text) => {
+  const out = JSON.parse(text);
   if (out == null) return [];
   return Array.isArray(out) ? out : [out];
+};
+
+export const bdJson = async (dir, args) => listOf(await bdText(dir, args));
+
+// A long answer entry by entry, each through `make`; with `again`, an entry whose text was read before isn't parsed.
+// bd indents its lists by two and JSON has no raw line breaks inside strings, so the split falls between entries only.
+const STEP = 60;
+async function bdEach(dir, args, make, again) {
+  const text = await bdText(dir, args);
+  if (!again || !text.startsWith("[\n  {\n") || !text.endsWith("\n  }\n]")) return listOf(text).map(make);
+  const out = [];
+  let made = 0;
+  for (const entry of text.slice(5, -6).split("\n  },\n  {")) {
+    let v = again.was.get(entry);
+    if (v === undefined) {
+      v = make(JSON.parse(`{${entry}}`));
+      if (++made % STEP === 0) await again.pause?.();
+    }
+    again.now.set(entry, v);
+    out.push(v);
+  }
+  return out;
 }
 
 export async function statusMs(address) {
@@ -148,8 +179,13 @@ export function newestEpic(epics) {
 const SHOW = 40;
 const reviewBeads = async (dir) => (await bdJson(dir, ["list", "--has-metadata-key", "review_task", "--all", "--limit", "0", "--brief"])).map(toBead);
 
+const toShown = (s) => {
+  const o = obj(s);
+  return { id: str(o.id) ?? "", deps: toDeps(o.dependencies).filter((d) => d.type === "blocks"), comments: (Array.isArray(o.comments) ? o.comments : []).map(toComment) };
+};
+
 // `reviewRows`: beads to look for reviews in; `whole`: those of closed tasks too.
-async function readEpic(epic, dir, reviewRows, whole) {
+async function readEpic(epic, dir, reviewRows, whole, again) {
   const [beads, rows] = await Promise.all([children(dir, epic.id), reviewRows]);
   const reviews = {}, tasks = new Set(beads.filter((b) => whole || b.status !== "closed").map((b) => b.id));
   for (const r of rows.filter(isReview)) {
@@ -161,16 +197,15 @@ async function readEpic(epic, dir, reviewRows, whole) {
   // The epic, every task and review bead: prerequisites with their status, and the comments.
   const ids = [epic.id, ...beads.map((b) => b.id), ...Object.values(reviews).flat().map((b) => b.id)];
   const parts = [];
-  for (let i = 0; i < ids.length; i += SHOW) parts.push(bdJson(dir, ["show", ...ids.slice(i, i + SHOW), "--include-comments", "--brief-deps"]));
+  for (let i = 0; i < ids.length; i += SHOW) parts.push(bdEach(dir, ["show", ...ids.slice(i, i + SHOW), "--include-comments", "--brief-deps"], toShown, again));
   for (const s of (await Promise.all(parts)).flat()) {
-    const o = obj(s), id = str(o.id) ?? "";
-    deps[id] = toDeps(o.dependencies).filter((d) => d.type === "blocks");
-    byId[id] = (Array.isArray(o.comments) ? o.comments : []).map(toComment);
+    deps[s.id] = s.deps;
+    byId[s.id] = s.comments;
   }
   return { epic, mode: modeOf(byId[epic.id] ?? []), beads, deps, reviews, comments: byId };
 }
 
-export const loadEpic = (epic, dir, rows = null) => readEpic(epic, dir, rows ?? reviewBeads(dir), Boolean(rows));
+export const loadEpic = (epic, dir, rows = null, again = null) => readEpic(epic, dir, rows ?? reviewBeads(dir), Boolean(rows), again);
 
 export async function loadSession(orch, dir) {
   const epics = await openEpics(dir, ["--metadata-field", `session=${orch}`]);
@@ -195,16 +230,26 @@ export async function loadSummaries(orchs, dir) {
   return out;
 }
 
+export async function fleetMark(dir) {
+  try {
+    const [o] = await bdJson(dir, ["sql", "--readonly", "SELECT DOLT_HASHOF_DB('WORKING') AS mark"]);
+    return str(obj(o).mark) || null;
+  } catch (e) {
+    if (e instanceof BeadsError || e instanceof SyntaxError) return null;
+    throw e;
+  }
+}
+
 // ponytail: every bead in one answer (2.5 MB at 1000 beads; exec cuts at 8 MiB). Past ~3000, add --created-after.
-export async function loadFleet(dir) {
+export async function loadFleet(dir, again = null) {
   const [rows, acts] = await Promise.all([
-    bdJson(dir, ["list", "--all", "--limit", "0", "--brief", "--flat"]),
+    bdEach(dir, ["list", "--all", "--limit", "0", "--brief", "--flat"], toBead, again),
     // Reading every comment to know when a session ended and which harness ran would be 10 MB; without `bd sql` the list
     // shows bead dates and unknown harnesses.
     bdJson(dir, ["sql", "--readonly", "SELECT issue_id AS id, MAX(created_at) AS last, MAX(CASE WHEN text LIKE 'event=dispatched%' THEN SUBSTRING_INDEX(text, '\n', 1) END) AS sent FROM comments GROUP BY issue_id"])
       .catch((e) => { if (e instanceof BeadsError || e instanceof SyntaxError) return []; throw e; }),
   ]);
-  return { rows: rows.map(toBead), acts: Object.fromEntries(acts.map((a) => [a.id, { last: Date.parse(a.last ?? "") || 0, harness: / kind=(\S+)/.exec(a.sent ?? "")?.[1] ?? null }])) };
+  return { rows, acts: Object.fromEntries(acts.map((a) => [a.id, { last: Date.parse(a.last ?? "") || 0, harness: / kind=(\S+)/.exec(a.sent ?? "")?.[1] ?? null }])) };
 }
 
 export async function epicState(dir, id) {

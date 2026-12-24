@@ -108,6 +108,18 @@ db.tasks.b3[0].metadata.review_task = "b1";
 const rv = fleet.rows.map((r) => (r.id === "rv1" ? { ...r, metadata: { review_task: "b1" } } : r));
 assert.deepEqual((await loadEpic(session.epic, "/beads", rv)).reviews.b1.map((r) => r.id), ["rv1"]);
 assert.deepEqual((await loadEpic(session.epic, "/beads")).reviews, {}, "the panel leaves a closed task's reviews out");
+// Read again, a bead whose text didn't change keeps its object; the answer is the same as a read from nothing.
+const flat = answer;
+answer = (argv) => ({ code: 0, stdout: JSON.stringify(bd(argv), null, 2), stderr: "" });
+const first = { was: new Map(), now: new Map() }, one = await loadFleet("/beads", first);
+db.tasks["e-new"][1].title = "Two, renamed";
+const next = { was: first.now, now: new Map() }, two = await loadFleet("/beads", next), ix = (id) => two.rows.findIndex((r) => r.id === id);
+assert.deepEqual(two, await loadFleet("/beads"));
+assert.equal(two.rows[ix("b1")], one.rows[ix("b1")]);
+assert.equal(two.rows[ix("b2")].title, "Two, renamed");
+assert.equal(next.now.size, two.rows.length, "texts of beads that changed are let go");
+assert.deepEqual(await loadEpic(session.epic, "/beads", rv, { was: new Map(), now: new Map() }), await loadEpic(session.epic, "/beads", rv));
+answer = flat;
 db.sql = undefined;
 assert.deepEqual((await loadFleet("/beads")).acts, {}, "without bd sql the list still loads");
 db = fakeDb();
