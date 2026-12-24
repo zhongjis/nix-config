@@ -337,7 +337,12 @@ export default class Focus extends View {
         const hosts = terminals();
         const owners = [...this.orchs].map(address => ownerOf(hosts, address));
         const sessions = await loadSummaries(owners, this.dir);
-        const found = new Map([...sessions].map(([owner, value]) => [hostOf(hosts, owner), value]));
+        const found = new Map();
+        const current = terminals();
+        for (const [owner, value] of sessions) {
+          const address = hostOf(current, owner);
+          if (address && ownerOf(current, address) === owner) found.set(address, value);
+        }
         const listed = new Map(agents().map((a) => [a.address, a.status]));
         const next = summaries(found, { terms: terminals(), listed, hibernated: shared(HIBERNATED) ?? [], now: Date.now() });
         if (!sameSummaries(next, shared(ORCH))) setShared(ORCH, next);

@@ -17,6 +17,7 @@
 //   mapLayout, laneLayout, part, treeLayout   where things go, in px
 
 import { buildTasks, summary, taskKey } from "./tasks.js";
+import { hostOf } from "./tree.js";
 import { eventsOf } from "./events.js";
 import { agentWord, eventWord, reportWord, took, ago } from "./words.js";
 
@@ -70,6 +71,13 @@ const isLive = (k) => (k.state ?? "live") === "live";
 const roundOf = (b) => Number(/\bround (\d+)\b/i.exec(b.title ?? "")?.[1] ?? b.metadata?.round ?? b.metadata?.review_round) || 1;
 
 export function openSession({ session, terms = [], listed = new Map(), hibernated = [], live = false, now }) {
+  // A later epic can reuse the same conversation, worker names and terminal addresses.
+  if (session.epic.status === "closed") {
+    live = false;
+    terms = [];
+    listed = new Map();
+    hibernated = [];
+  }
   const S = session, B = Object.fromEntries(S.beads.map((b) => [b.id, b])), ids = S.beads.map((b) => b.id);
   const key = Object.fromEntries(S.beads.map((b) => [b.id, taskKey(b)]));
   const { deps, outs, edges, cols, depth } = graph(ids, Object.fromEntries(ids.map((id) => [id, (S.deps[id] ?? []).map((d) => d.id)])));
@@ -242,7 +250,7 @@ export function listSessions({ rows, acts = {}, terms = [], listed = new Map(), 
   const byName = new Map(rows.filter((b) => b.assignee && harnessOf(acts[b.id]?.harness)).map((b) => [b.assignee, harnessOf(acts[b.id].harness)]));
   // A closed epic without beads was a one-off (a review, a dropped plan): nothing to see in it.
   return rows.filter((e) => e.issue_type === "epic" && e.metadata.session && (e.status !== "closed" || (kids.get(e.id) ?? []).some((b) => !isReview(b)))).map((e) => {
-    const list = (kids.get(e.id) ?? []).filter((b) => !isReview(b)), orch = e.metadata.session, live = e.status !== "closed" && alive.has(orch);
+    const list = (kids.get(e.id) ?? []).filter((b) => !isReview(b)), orch = e.metadata.session, live = e.status !== "closed" && alive.has(hostOf(terms, orch));
     const beads = list.map((b) => ({ id: b.id, key: taskKey(b), title: b.title ?? b.id, at: ms(b.created_at), from: ms(b.started_at) || null, to: b.status === "closed" ? ms(b.closed_at) || ms(b.updated_at) : null,
       hold: b.status !== "closed" && b.metadata.blocked_reason === "needs-user", state: b.status === "closed" ? "ok" : b.started_at || b.status === "in_progress" || b.status === "blocked" ? "run" : "no" }));
     const from = ms(e.created_at), ids = [e.id, ...list.flatMap((b) => [b.id, ...(reviewed.get(b.id) ?? []).map((r) => r.id)])];

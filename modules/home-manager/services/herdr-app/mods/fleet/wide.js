@@ -17,6 +17,7 @@ import { settings, exec } from "herdr";
 import { META, BODY, ME, mono, tint, button } from "./ui.js";
 import { agentWord, turnWord, took, ago, agoText } from "./words.js";
 import { beadsDir, bdConfig, closeEpic, epicState, loadEpic, loadFleet } from "./bd.js";
+import { hostOf } from "./tree.js";
 import { Remote } from "./remote.js";
 import { collapse } from "./panel.js";
 import {
@@ -117,9 +118,10 @@ export class Wide {
   }
 
   read(id, cx, again = false) {
-    if (!id || this.asking.has(id) || !this.fleet || (this.whole.get(id)?.session && !again)) return;
+    if (!id || this.asking.has(id) || !this.fleet) return;
     const epic = this.fleet.rows.find((b) => b.id === id);
-    if (!epic) return;
+    const cached = this.whole.get(id)?.session?.epic;
+    if (!epic || (!again && cached && cached.status === epic.status && cached.metadata.session === epic.metadata.session)) return;
     this.asking.add(id);
     cx.spawn(async (cx) => {
       const before = this.whole.get(id);
@@ -497,7 +499,7 @@ export class Wide {
 
   // Close epic: a finished session whose epic is still open. Two clicks; the second reads the epic again first.
   closer(cx, t, row) {
-    if (row.live || row.epic.status === "closed" || row.done < row.beads.length) return div();
+    if (row.orch?.startsWith("conv-") || row.live || row.epic.status === "closed" || row.done < row.beads.length) return div();
     const sure = this.confirm === row.id;
     return h_flex().flex_none().gap(8).items_center().when(this.note?.id === row.id, (e) => e.child(div().max_w(260).truncate().text_size(META).text_color(t.blocked).child(this.note?.text ?? "")))
       .child(button(t, "close-epic", this.closing ? "Closing…" : sure ? "Click again to close" : "Close epic", { h: 26, enabled: !this.closing, onClick: (cx) => {
@@ -770,7 +772,7 @@ export class Wide {
     return el.child(div().id("axis-grab").absolute().left(x0 - 6).top(0).w(w + 22).h(AXIS - 2).cursor_ew_resize().on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.scrub = { x0, w }; this.scrubTo({ x: x0 - 6 + (e.local_position?.x ?? 0) / zoomOf() }, cx); }));
   }
 
-  orchHarness(m) { const k = m.live ? this.terms?.find((x) => x.address === m.epic.metadata.session) : null, a = k?.program?.key ?? k?.status?.app; return a === "claude-code" ? "claude" : a === "antigravity" ? "agy" : a ?? null; }
+  orchHarness(m) { const host = hostOf(this.terms ?? [], m.epic.metadata.session), k = m.live ? this.terms?.find((x) => x.address === host) : null, a = k?.program?.key ?? k?.status?.app; return a === "claude-code" ? "claude" : a === "antigravity" ? "agy" : a ?? null; }
 
   // One row's label: dot, key, title and agents, in the columns every row shares.
   lab(t, m, wide, { y, h, id, dot, x, key, title, work, rest, on = false }) {
@@ -911,7 +913,7 @@ export class Wide {
         .border_color(on ? t.accent : t.input).bg(on ? t.selected : past ? t.canvas : t.background).text_color(past && !on ? t.muted : t.foreground).hover((e) => e.border_color(on ? t.accent : t.muted)).on_click((_e, cx) => { cx.stop_propagation(); this.pick = on ? null : a.id; if (this.pick) this.tab = "activity"; this.scrollTop("text"); cx.notify(); })
         .child(h_flex().gap(7).items_center().min_w(0).child(this.mark(t, m, a, st)).child(cut(h > 40 ? a.name : w < 100 ? shortName(a).replace(/^Reviewer ?| review$/g, "") || "1" : shortName(a)).font_medium())).when(h > 40, (e) => e.child(cut(agentLine(m, a, at, this.said(m, a))).text_color(t.muted))));
     }
-    const buttons = [], k = sel && m.live ? m.term(sel) : null, how = k ? this.host.reach(k.address) : null, asleep = sel ? this.hibernated?.find((h) => h.address === sel.terms.at(-1)) : null;
+    const buttons = [], k = sel && m.live ? m.term(sel) : null, how = k ? this.host.reach(k.address) : null, asleep = sel && m.epic.status !== "closed" ? this.hibernated?.find((h) => h.address === sel.terms.at(-1)) : null;
     if (how === "peek") buttons.push(button(t, "pick-peek", "Peek", { h: 24, onClick: () => this.host.peek(k.address) }));
     else if (k) buttons.push(button(t, "pick-focus", "Focus", { h: 24, onClick: () => this.host.focusTerm(k.address) }));
     else if (asleep) buttons.push(button(t, "pick-revive", "Revive", { h: 24, onClick: (cx) => this.host.revive(asleep, cx) }));

@@ -26,7 +26,7 @@ import { namer, termName } from "./name.js";
 import { agentWord, took, ago, turnWord, reasonWord } from "./words.js";
 import { Clock } from "./clock.js";
 import { sourceLabel } from "./tasks.js";
-import { ownerOf } from "./tree.js";
+import { hostOf, ownerOf } from "./tree.js";
 import { beadsDir, loadSession, liveHold, statusMs } from "./bd.js";
 import { revive } from "./revive.js";
 import {
@@ -140,7 +140,12 @@ export default class Fleet extends View {
       focusTerm: (address) => { collapse(); this.focusTerm(address); },
       reach: (address) => reachOf(address, panes(), null),
       openPr: (ref, cx) => { const pr = prFor(shared("panda-spaces.prs"), ref); if (pr) collapse(); this.openPr(pr, ref, cx); },
-      answer: (orch, epic, bead) => { collapse(); setShared("fleet.open", { orch, epic, bead, at: Date.now() }); },
+      answer: (owner, epic, bead) => {
+        const orch = hostOf(coreTerminals(), owner);
+        if (!orch) return;
+        collapse();
+        setShared("fleet.open", { orch, epic, bead, at: Date.now() });
+      },
       revive: (row, cx) => this.reviveRow(row, cx),
     }, cx);
     this.wideAt = 0;
@@ -187,21 +192,22 @@ export default class Fleet extends View {
   // only counted). On failure the cards keep what they had and the header says why. One read per address at a time.
   // Called from timers and tasks only, never from render.
   loadSession(cx, address) {
-    if (this.loading.has(address) || checking()) return;
-    this.loading.add(address);
-    if (!this.data.has(address)) cx.notify();
+    const owner = ownerOf(coreTerminals(), address);
+    if (this.loading.has(owner) || checking()) return;
+    this.loading.add(owner);
+    if (!this.data.has(owner)) cx.notify();
     const startedAt = Date.now();
     cx.spawn(async (cx) => {
-      const before = this.data.get(address);
+      const before = this.data.get(owner);
       try {
         if (this.beadsDir === null) this.beadsDir = await beadsDir();
-        const { session, extra } = await loadSession(ownerOf(coreTerminals(), address), this.beadsDir);
-        this.data.set(address, { session, extra, error: null, at: Date.now(), startedAt });
+        const { session, extra } = await loadSession(owner, this.beadsDir);
+        this.data.set(owner, { session, extra, error: null, at: Date.now(), startedAt });
       } catch (e) {
-        this.data.set(address, { session: before?.session ?? null, extra: before?.extra ?? 0, at: before?.at ?? 0,
+        this.data.set(owner, { session: before?.session ?? null, extra: before?.extra ?? 0, at: before?.at ?? 0,
           error: e instanceof Error ? e.message : String(e) });
       }
-      this.loading.delete(address);
+      this.loading.delete(owner);
       cx.notify();
     });
   }
@@ -209,13 +215,13 @@ export default class Fleet extends View {
   // Fleet view, on the drawn orchestrator's session (the session list without one).
   toggleWide(cx) {
     if (isExpanded(layout())) { collapse(); return; }
-    this.wide.enter(this.orchAddr ? this.data.get(this.orchAddr)?.session?.epic.id ?? null : null, cx);
+    this.wide.enter(this.orchAddr ? this.data.get(ownerOf(coreTerminals(), this.orchAddr))?.session?.epic.id ?? null : null, cx);
     expand();
   }
 
   renderWide(cx) {
     const terms = coreTerminals(), listed = new Map(agents().map((a) => [a.address, a.status])), hibernated = shared(HIBERNATED) ?? [];
-    const sig = JSON.stringify([terms.map((k) => [k.address, k.name, k.state, k.status, k.report?.msg, listed.get(k.address)]), hibernated.map((h) => h.address)]);
+    const sig = JSON.stringify([terms.map((k) => [k.address, k.name, k.state, k.labels?.["orch-owner"], k.labels?.orch, k.status, k.report?.msg, listed.get(k.address)]), hibernated.map((h) => h.address)]);
     return this.wide.render(cx, palette(), { now: Date.now(), terms, listed, hibernated, sig });
   }
 
@@ -302,6 +308,8 @@ export default class Fleet extends View {
         const live = await liveHold(this.beadsDir ?? "", task.id).catch((e) => ({ error: e instanceof Error ? e.message : String(e) }));
         if (live.error) return { error: `Couldn't check the question: ${live.error}` };
         if (live.hold !== "needs-user" || live.question?.id !== qid) return { error: "That question was answered or replaced. Its newest state is loading." };
+        const hosts = coreTerminals();
+        if (hostOf(hosts, shown.owner) !== orch || ownerOf(hosts, orch) !== shown.owner) return { error: "The orchestrator changed. Reopen this task to answer." };
         const message = answerMessage({ key: task.key, id: task.id, qid, question: live.question.text, text });
         return { r: await hcSafe(["send", "--", orch, message]), ok: "Sent to the orchestrator. It records your decision." };
       };
@@ -419,13 +427,14 @@ export default class Fleet extends View {
     // Beads: the drawn orchestrator's own session only, read while the panel shows and the window is visible.
     const shown = this.isShown() && !checking() && Boolean(window()?.visible);
     // On show, and when another orchestrator is drawn while shown.
-    if (shown && this.orchAddr && (!this.wasShown || this.askedFor !== this.orchAddr)) {
+    const owner = this.orchAddr && ownerOf(terms, this.orchAddr);
+    if (shown && owner && (!this.wasShown || this.askedFor !== owner)) {
       const address = this.orchAddr;
-      this.askedFor = address;
+      this.askedFor = owner;
       cx.timer.after(0, (cx) => this.loadSession(cx, address));
     }
     this.wasShown = shown;
-    const loaded = orch && !fixture ? this.data.get(selAddr) ?? null : null;
+    const loaded = orch && !fixture ? this.data.get(owner) ?? null : null;
     const session = orch ? (fixture ? fixtureSession(this.fixtureAt) : loaded?.session ?? null) : null;
     const view = session ? sessionView({
       session,
@@ -950,7 +959,7 @@ export default class Fleet extends View {
     if (wReach === "peek") { keys.p = () => this.peek(w.address); hint.push("p peeks at the worker"); }
     if (w?.status === "hibernated" && w.hibernated) { keys.r = (cx) => this.reviveRow(w.hibernated, cx); hint.push("r revives"); }
     if (prN) { keys.o = (cx) => this.openPr(pr, task.life.pr, cx); hint.push("o opens the PR"); }
-    this.shownDetail = { kind: "task", task, route, orch: root.address, keys, hint: hint.join(" · ") };
+    this.shownDetail = { kind: "task", task, route, orch: root.address, owner: ui.view.epic.metadata.session, keys, hint: hint.join(" · ") };
     // Everything above the timeline's rows stays put; the rows are the detail's one scroll area and fill the rest.
     const fixed = v_flex().id("detail-fixed").flex_none().min_w(0).gap(14)
       .on_size_change((sz, cx) => { if (Math.abs(sz.height - this.fixedH) > 1) { this.fixedH = sz.height; cx.notify(); } })

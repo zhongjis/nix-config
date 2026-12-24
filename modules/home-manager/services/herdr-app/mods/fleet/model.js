@@ -77,7 +77,7 @@ const isOrchestrator = (node, agent, all) =>
   [node.name, agent?.pane_name, agent?.tab_name, agent?.title].some(isOrchName)
   // Workers carry `orch-context` too (their own context script), with an `orch` label naming their parent.
   || (Boolean(node.labels["orch-context"]) && !node.labels.orch)
-  || all.some((k) => k.labels?.orch === ownerOf(all, node.address));
+  || all.some((k) => k.labels?.orch === (node.labels["orch-owner"] || node.address));
 
 export function buildRoots({ agents, terminals, spaces = [], nameOf }) {
   terminals = terminals.map(k => ({ ...k, parent: parentOf(terminals, k) }));

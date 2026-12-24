@@ -20,12 +20,14 @@ export function ownerOf(all, address) {
 }
 
 export function hostOf(all, owner) {
-  return all.find((k) => k.state !== "finished" && k.labels?.["orch-owner"] === owner)?.address || owner;
+  if (!owner?.startsWith("conv-")) return owner;
+  const hosts = all.filter((k) => (k.state ?? "live") === "live" && k.labels?.["orch-owner"] === owner);
+  return hosts.length === 1 ? hosts[0].address : null;
 }
 
 export function parentOf(all, child) {
   const owner = child.labels?.orch;
-  return owner?.startsWith("conv-") ? hostOf(all, owner) : child.parent;
+  return owner?.startsWith("conv-") ? hostOf(all, owner) ?? owner : child.parent;
 }
 
 // Live sub-agents of `addr`, all the way down.
