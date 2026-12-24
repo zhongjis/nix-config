@@ -12,10 +12,12 @@
 //   openSession({ session, terms, listed, hibernated, live, now }) -> Model (bd.js loadEpic's Session, read in full)
 //       Model.at(t)          { tasks, by, sum, k }: the Agents panel's own rows (tasks.js), as they stood at t
 //       Model.state(a, t)    "working" | "idle" | "blocked" | "ended" | null (not started) of an agent at t
+//       Model.gaps(id)       [{ who: "orch" | "you", from, to }]: when no agent worked on a begun bead, and who had it
 //       Model.ax(t) / un(x)  time <-> 0..1; a quiet stretch over 20 min folds to 6, so the axis goes to activity
 //       and ids, bead, key, deps, outs, edges, cols, depth, order, lanes, events, agents, agentsOf, T0, T1 (see below)
 //   mapLayout, laneLayout, part, treeLayout   where things go, in px
 
+import { held } from "./events.js";
 import { buildTasks, eventsFor, knownEvents, summary, taskKey } from "./tasks.js";
 import { agentWord, eventWord, reportWord, took, ago } from "./words.js";
 
@@ -176,7 +178,21 @@ export function openSession({ session, terms = [], listed = new Map(), hibernate
   const seenBy = (id, t) => (agentsOf[id] ?? []).filter((a) => state(a, t));
   const running = (id, t) => (agentsOf[id] ?? []).filter((a) => ["working", "blocked"].includes(state(a, t)));
   const done = kept((id) => EV.findLast((e) => e.task === id && e.name === "merged") ?? EV.findLast((e) => e.task === id && e.name === "settled") ?? null);
-  const workEnd = kept((id) => EV.findLast((e) => e.task === id && ["merged", "settled", "reaped"].includes(e.name))?.at ?? T1);
+  // The bead's own last act ends it. A reviewer that left, or a worker that was replaced, does not.
+  const workEnd = kept((id) => { const e = acts[id].findLast((x) => STARTS.includes(x.name) || ["merged", "settled", "reaped"].includes(x.name)); return e && !STARTS.includes(e.name) ? e.at : T1; });
+  // The time between agents, from the first one to the bead's end, by who had the bead then.
+  const gaps = kept((id) => {
+    const out = [], end = done(id)?.at ?? workEnd(id), holds = held(acts[id], end).spans;
+    const add = (from, to) => { for (const h of holds) {
+      const a = Math.max(from, h.from), b = Math.min(to, h.to), last = out.at(-1);
+      if (b <= a || !["orch", "you"].includes(h.holder)) continue;
+      if (last?.who === h.holder && last.to === a) last.to = b; else out.push({ who: h.holder, from: a, to: b });
+    } };
+    let free = Infinity;
+    for (const [x, y] of agentsOf[id].flatMap((a) => a.spans).sort((a, b) => a[0] - b[0])) { if (x > free) add(free, Math.min(x, end)); free = Math.max(free === Infinity ? 0 : free, y); }
+    if (free < end) add(free, end);
+    return out;
+  });
   // In the card the trace runs from the bead's first agent to its last act, so a short bead still fills the width.
   const reach = kept((id) => { const a = ax(agentsOf[id][0].start), l = agentsOf[id].flatMap((x) => x.spans.map(([, y]) => Math.min(y, T1))); return [a, Math.max(a + 1e-4, ax(Math.max(workEnd(id), done(id)?.at ?? 0, ...l)))]; });
   // Which beads somebody is on at t, and as what: "you" | "reviewer" | "worker" | "orch".
@@ -194,7 +210,7 @@ export function openSession({ session, terms = [], listed = new Map(), hibernate
       : n ? { text: `Waiting on ${n} agent${n > 1 ? "s" : ""}`, at: last } : { text: "Idle", at: last };
   });
   return { epic: S.epic, mode: S.mode, live, bead: B, ids, key, deps, outs, edges, cols, depth, order, lanes: branchLanes(order, edges), events: EV, agents: AG, agentsOf,
-    agent: (id) => found.get(id) ?? null, T0, T1, U, ax, un, at, state, term, worked, seenBy, running, done, workEnd, reach, handling, byOrch, orchNow, evIndex, isNow };
+    agent: (id) => found.get(id) ?? null, T0, T1, U, ax, un, at, state, term, worked, seenBy, running, done, workEnd, gaps, reach, handling, orchNow, evIndex, isNow };
 }
 
 // ----- words -------------------------------------------------------------------------------------------------------

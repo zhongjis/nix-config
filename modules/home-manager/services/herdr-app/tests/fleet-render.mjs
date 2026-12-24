@@ -51,9 +51,10 @@ const w = {
 };
 class Nested { constructor(view) { this.view = view; } }
 let inRender = false, notifies = 0;
+const drawn = [];
 const jobs = [], timers = [];
 const cx = {
-  notify() { if (inRender) throw new Error("cx.notify() during render"); notifies++; },
+  notify(view) { if (inRender) throw new Error("cx.notify() during render"); notifies++; drawn.push(view); },
   spawn: (fn) => { jobs.push(fn); },
   timer: { every: () => ({}), after: (ms, fn) => { timers.push([ms, fn]); return { cancel() {} }; } },
   focus_handle: () => ({ focus() {}, is_focused: () => false }),
@@ -368,6 +369,12 @@ const press = (key) => { wide.key(key, cx); jobs.length = 0; return draw(); };
 tree = press("v");
 assert.ok(find(tree, "axis") && !find(tree, "wires"), "the timeline");
 press("d");
+// Pointing at another row draws the two small layers again, not the rows.
+drawn.length = 0;
+wide.hoverOn("b3", cx);
+assert.deepEqual(drawn.map((v) => wide.layers.includes(v)), [true, true]);
+for (const l of wide.layers) assert.ok(l.view.render().items.length > 0, "each shows the bead");
+wide.hoverOn(null, cx);
 tree = press("v");
 press("down");
 tree = press("enter");

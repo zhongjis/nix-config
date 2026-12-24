@@ -29,7 +29,7 @@ import {
   miniLayout, mix, openSession, orchWord, part, plural, prN, shortName, treeLayout, verdict,
 } from "./session.js";
 
-const HEAD = 46, STRIP = 52, FEED = 252, LANE = 32, PADT = 6, GAP = 2, ROOM = 96, GCOL = 37;
+const HEAD = 46, STRIP = 52, FEED = 252, LANE = 32, PADT = 6, GAP = 2, ROOM = 96, GCOL = 37, LANEH = 18;
 const SLIDE = 260, FRESH = 1000, SETTLE = 170, NOTCH = 40, BEAT = 16, TICK = 250;
 // Icons that carry their own colors; the others are tinted. Codex is ours: the shipped one brings a white tile.
 const LOGO = { claude: ["icons/claude", "#d97757"], pi: ["icons/pi"], codex: [`${ME}/codex`], agy: ["icons/antigravity"], copilot: ["icons/copilot", ""], gemini: ["icons/gemini", "#8ab4f8"], opencode: ["icons/opencode", ""] };
@@ -55,12 +55,22 @@ const shape = (m, key, build) => {
 const bars = (list) => { const p = PathBuilder.fill(); for (const [x, y, w, h] of merged(list)) p.add_polygon([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], true); return p.build(); };
 // A shape runs over the session's whole length; a moment shows it up to `x`.
 const until = (x, el) => div().absolute().left(0).top(0).h_full().w(Math.max(0, x)).overflow_hidden().child(el);
+// A bead's three lanes in a row `h` high: the orchestrator's, the workers', the reviewers'. y: the middle one's center,
+// p: from one lane to the next, bh: an agent's bar. The card's are LANEH apart.
+const tracks = (h, card = false) => { const p = card ? LANEH : Math.min(11, h * 0.27); return { y: Math.round(h / 2), p, bh: card ? 12 : p - 2 }; };
 // `window` is the shell's global here (it paints), not herdr's window().
 const line = (path, color) => window.paint_path(path, color).absolute().inset_0().size_full();
 
 export class WideView extends View {
   init({ wide }) { this.wide = wide; }
   render(cx) { return this.wide.render(cx); }
+}
+
+// What the timeline shows of the bead under the pointer, in views of their own: pointing at another draws these again
+// and not the rows.
+class Layer extends View {
+  init({ draw }) { this.draw = draw; }
+  render() { return this.draw(); }
 }
 
 export class Wide {
@@ -113,9 +123,23 @@ export class Wide {
     this.remote = new Remote({ token: loginVar, jiraUrl: async () => bdConfig(await this.beads(), "jira.url"), fetch: (url, options) => fetch(url, options) });
     this.keys = cx.focus_handle();
     this.entity = cx.new(WideView, { wide: this });
+    // The timeline as last drawn, for its layers: { t, m, s, at, lanes, wide, SW }.
+    this.time = null;
+    this.layers = [() => this.branches(), () => this.pointed()].map((draw) => cx.new(Layer, { draw }));
   }
 
-  draw(cx) { cx.notify(this.entity); }
+  draw(cx) { cx.notify(this.entity); this.drawLayers(cx); }
+
+  drawLayers(cx) { for (const l of this.layers) cx.notify(l); }
+
+  focus() { return this.Z < 1 ? null : this.open ?? this.hover ?? this.pin; }
+
+  // The pointer is on bead `id`, or on none. The map's cards move for it; the timeline's rows stay.
+  hoverOn(id, cx) {
+    this.hover = id;
+    if (id && id !== this.pin) this.pin = null;
+    if (this.view === "time" && this.Z === 1 && !this.moving) this.drawLayers(cx); else this.draw(cx);
+  }
 
   // What the window shows of live agents, from main.js's render, which may not redraw: a changed look or state is drawn
   // next, an agent's changed words within a second and only where they show. look: colors, zoom and font.
@@ -320,9 +344,7 @@ export class Wide {
     let best = null, near = Infinity;
     for (const [id, b] of this.boxes) if (inside(b, 1)) { const d = Math.hypot(b.x - p.x, b.y - p.y); if (d < near) { near = d; best = id; } }
     if (best === this.hover) return;
-    this.hover = best;
-    if (best && best !== this.pin) this.pin = null;
-    this.draw(cx);
+    this.hoverOn(best, cx);
   }
 
   // A row of the list opens. Resting on it reads its session, so opening it is instant.
@@ -500,7 +522,7 @@ export class Wide {
     const el = div().id("wide").relative().size_full().min_w(0).overflow_hidden().rounded(9).bg(t.canvas).text_color(t.foreground).text_size(BODY).track_focus(this.keys)
       .on_size_change((sz, cx) => { const k = zoomOf(), w = sz.width / k, h = sz.height / k; if (Math.abs(w - this.size.w) + Math.abs(h - this.size.h) > 1) { this.size = { w, h }; this.draw(cx); } })
       .on_mouse_move((e, cx) => this.point(e, cx))
-      .on_hover((on, cx) => { if (!on && this.hover) { this.hover = null; this.draw(cx); } })
+      .on_hover((on, cx) => { if (!on && this.hover) this.hoverOn(null, cx); })
       .on_scroll_wheel((e, cx) => this.wheel(e, cx))
       .on_window_mouse_up("left", (_e, cx) => { if (this.scrub) { this.scrub = null; this.draw(cx); } })
       .on_key_down((e, cx) => { if (e.modifiers.control || e.modifiers.alt || e.modifiers.platform) return; if (this.key(e.key, cx)) cx.stop_propagation(); })
@@ -647,7 +669,7 @@ export class Wide {
 
   session(cx, t, m, s, at, { Z, from }) {
     const { W, feedW, SW, SH } = this.room(), time = this.view === "time", first = !this.armed && !this.was.boxes, z = first ? 0 : clamp(Z, 0, 1);
-    const act = m.handling(at), focus = this.Z < 1 ? null : this.open ?? this.hover ?? this.pin, now = m.orchNow(at);
+    const act = m.handling(at), focus = this.focus(), now = m.orchNow(at);
     const lanes = time ? laneLayout(m, SW, SH) : null;
     // The opened card covers the stage; with its agents large it takes all the room there is.
     const d2 = clamp(Z - 1, 0, 1), d3 = clamp(Z - 2, 0, 1), sizeOf = (d) => ({ w: Math.min(mix(900, 1240, d), SW - 24), h: Math.min(mix(770, 940, d), SH - 24) }), big = { x: SW / 2, y: SH / 2, ...sizeOf(d3) };
@@ -662,24 +684,28 @@ export class Wide {
       return [id, a ?? b];
     }));
     this.was.boxes = placed;
-    const still = this.settled(`${m.epic.id}|${this.view}|${this.open ? "" : focus}|${Math.round(SW)}x${Math.round(SH)}|${this.dep}|${[...act.keys()]}|${m.ids.length}|${Z}`, cx);
+    // The map's cards make room for the focused and the handled ones, so its lines wait for them; the timeline's rows stay.
+    const still = this.settled(`${m.epic.id}|${this.view}|${time || this.open ? "" : focus}|${Math.round(SW)}x${Math.round(SH)}|${this.dep}|${time ? "" : [...act.keys()]}|${m.ids.length}|${Z}`, cx);
     const stage = div().id("stage").absolute().left(0).top(0).w(SW).h(SH).overflow_hidden();
     // A click beside the card closes it.
     stage.on_click((_e, cx) => { if (this.open) this.go(1, cx); else if (this.pin) { this.pin = null; this.draw(cx); } });
     if (z >= 1 && !time) stage.child(this.wires(t, m, s, boxes, focus).id("wires").opacity(still ? (this.open ? 0.12 : 1) : 0).transition("opacity", 130));
-    const wide = time ? this.columns(m, at, SW) : null;
-    if (time) stage.child(this.appear(this.axis(cx, t, m, s, at, { SW, SH, lanes, wide, now, focus, still }), "axis", cx, this.open ? 0.12 : z, SLIDE));
-    const near = (id) => !focus || id === focus || (time ? !this.dep || m.edges.some(([a, b]) => (a === focus && b === id) || (b === focus && a === id)) : m.deps[focus].includes(id) || m.outs[focus].includes(id));
-    // The focused card comes last, over the others.
-    for (const id of [...m.order].sort((a, b) => (a === focus) - (b === focus))) {
-      const b = placed.get(id) ?? boxes.get(id), open = id === this.open, dim = this.open && !open ? 0.1 : near(id) ? 1 : time ? 0.55 : 0.42;
+    const wide = time ? this.columns(m, SW) : null;
+    this.time = time ? { t, m, s, at, lanes, wide, SW } : null;
+    if (time) stage.child(this.appear(this.axis(cx, t, m, s, at, { SW, SH, lanes, wide, now, still }), "axis", cx, this.open ? 0.12 : z, SLIDE));
+    const near = (id) => !focus || id === focus || time || m.deps[focus].includes(id) || m.outs[focus].includes(id);
+    // The focused card comes last, over the others. Rows don't overlap: only an opened one does.
+    const top = time ? this.open : focus;
+    for (const id of [...m.order].sort((a, b) => (a === top) - (b === top))) {
+      const b = placed.get(id) ?? boxes.get(id), open = id === this.open, dim = this.open && !open ? 0.1 : near(id) ? 1 : 0.42;
       const el = slide(box(div().id(`card-${id}`), b)).overflow_hidden().opacity(dim * z).transition("opacity", SLIDE);
       if (open) stage.child(this.card(el, cx, t, m, s, at, id, { W: sizeOf(1).w * (this.Z > 2.5 ? 1 : 0) + sizeOf(0).w * (this.Z > 2.5 ? 0 : 1), H: this.Z > 2.5 ? sizeOf(1).h : sizeOf(0).h }));
       else {
         el.cursor_pointer().role("button").accessibility_label(`${m.key[id]}, ${turnWord(s.by[id])}, ${s.by[id].title}`).on_click((_e, cx) => { cx.stop_propagation(); this.go(2, cx, id); });
-        stage.child(time ? this.lane(el, cx, t, m, s, at, id, { act: act.get(id), on: id === focus, wide, SW, lh: lanes.lh }) : this.bead(el, cx, t, m, s, at, id, { act: act.get(id), on: id === focus, b: boxes.get(id) }));
+        stage.child(time ? this.lane(el, cx, t, m, s, at, id, { act: act.get(id), wide, SW, lh: lanes.lh }) : this.bead(el, cx, t, m, s, at, id, { act: act.get(id), on: id === focus, b: boxes.get(id) }));
       }
     }
+    if (time && z >= 1 && !this.open) stage.child(div().absolute().inset_0().child(this.layers[1]));
     // The label waits for its bead to arrive.
     if (!time && z >= 1 && !this.open && !this.moving) this.orchestrator(stage, cx, t, now, boxes);
     if (z >= 1 && !this.open) for (const p of this.pulses) this.pulse(stage, t, p, boxes, now, time);
@@ -786,43 +812,47 @@ export class Wide {
     });
   }
 
-  // A tick for each act of the orchestrator.
-  actsShape(m, { x0, w, X }, lh) {
-    return shape(m, `acts ${x0} ${w} ${lh}`, () => { const h = Math.min(9, lh * 0.34), y = Math.round(AXIS + lh / 2) - 1.5 - h; return bars(m.events.filter(m.byOrch).map((e) => [X(e.at), y, 1.5, h])); });
-  }
-
-  // The time agents of one kind worked on a bead: workers above the line, reviewers below.
+  // The time agents of one kind worked on a bead, on that kind's lane.
   workShape(m, id, role, X, h) {
     return shape(m, `${role} ${id} ${h} ${X(m.T0)} ${X(m.T1)}`, () => {
-      const bh = Math.min(9, h * 0.34), y = Math.round(h / 2) + (role === "worker" ? -1 - bh : 1);
+      const { y: mid, p, bh } = tracks(h), y = mid + (role === "worker" ? 0 : p) - bh / 2;
       return bars(m.agentsOf[id].filter((a) => a.role === role).flatMap((a) => a.spans.map(([from, to]) => [X(from), y, Math.max(1.5, X(Math.min(to, m.T1)) - X(from)), bh])));
     });
   }
 
+  // The time between agents that one side had the bead, on the orchestrator's lane.
+  gapShape(m, id, who, X, h) {
+    return shape(m, `gap ${who} ${id} ${h} ${X(m.T0)} ${X(m.T1)}`, () => { const { y, p, bh } = tracks(h), gh = Math.min(5, bh); return bars(m.gaps(id).filter((g) => g.who === who).map((g) => [X(g.from), y - p - gh / 2, Math.max(1, X(g.to) - X(g.from)), gh])); });
+  }
+
   // Builds them for the window as it is, so the first draw finds them.
   warm(m) {
-    const { W, SW, SH } = this.room(), wide = this.columns(m, m.T1, SW), { lh } = laneLayout(m, SW, SH);
+    const { W, SW, SH } = this.room(), wide = this.columns(m, SW), { lh } = laneLayout(m, SW, SH);
     this.stripShape(m, this.stripBox(W).w);
-    this.actsShape(m, wide, lh);
-    return () => { for (const id of m.ids) for (const role of ["worker", "reviewer"]) if (m.agentsOf[id].some((a) => a.role === role && a.spans.length)) this.workShape(m, id, role, wide.X, lh); };
+    return () => { for (const id of m.ids) {
+      for (const role of ["worker", "reviewer"]) if (m.agentsOf[id].some((a) => a.role === role && a.spans.length)) this.workShape(m, id, role, wide.X, lh);
+      for (const who of ["orch", "you"]) if (m.gaps(id).some((g) => g.who === who)) this.gapShape(m, id, who, wide.X, lh);
+    } };
   }
 
   // ----- the timeline ------------------------------------------------------------------------------------------------
 
   // Its columns: dots (which open into the branches), key, title, agents, then time. Key and agents are as wide as this
   // session needs, so every row lines up.
-  columns(m, at, SW) {
-    const slim = SW < 760, key = Math.min(132, Math.ceil(Math.max(12, ...m.ids.map((id) => m.key[id].length)) * 7.7) + 2);
-    const wideOf = (role) => Math.max(0, ...m.ids.map((id) => marks(m, m.agentsOf[id].filter((a) => a.role === role), m.T1).reduce((w, g) => w + 21 + (g.n > 1 ? 5 + 8 * String(g.n).length : 0), 0)));
-    const work = Math.max(21, wideOf("worker")), agents = Math.max(48, work + wideOf("reviewer")), can = m.lanes.n > 0 && !slim, fan = this.dep && can, dots = GCOL + (fan ? (m.lanes.n - 1) * 13 : 0);
-    const title = slim ? 0 : clamp(SW * 0.2, 110, 240), x0 = dots + 14 + key + (slim ? 8 : 12 + title + 14 + agents + 12);
-    return { slim, key, work, agents, can, fan, dots, title, x0, w: SW - x0 - 16, X: (t) => x0 + (SW - x0 - 16) * m.ax(t) };
+  columns(m, SW) {
+    return shape(m, `columns ${SW} ${this.dep}`, () => {
+      const slim = SW < 760, key = Math.min(132, Math.ceil(Math.max(12, ...m.ids.map((id) => m.key[id].length)) * 7.7) + 2);
+      const wideOf = (role) => Math.max(0, ...m.ids.map((id) => marks(m, m.agentsOf[id].filter((a) => a.role === role), m.T1).reduce((w, g) => w + 21 + (g.n > 1 ? 5 + 8 * String(g.n).length : 0), 0)));
+      const work = Math.max(21, wideOf("worker")), agents = Math.max(48, work + wideOf("reviewer")), can = m.lanes.n > 0 && !slim, fan = this.dep && can, dots = GCOL + (fan ? (m.lanes.n - 1) * 13 : 0);
+      const title = slim ? 0 : clamp(SW * 0.2, 110, 240), x0 = dots + 14 + key + (slim ? 8 : 12 + title + 14 + agents + 12);
+      return { slim, key, work, agents, can, fan, dots, title, x0, w: SW - x0 - 16, X: (t) => x0 + (SW - x0 - 16) * m.ax(t) };
+    });
   }
 
   laneX(m, id, wide) { return 14 + (wide.fan ? m.lanes.lane.get(id) * 13 : 0); }
 
-  // The heading, the grid, the orchestrator's row and the playhead: what lies under the beads' lanes.
-  axis(cx, t, m, s, at, { SW, SH, lanes, wide, now, focus, still }) {
+  // The heading, the grid, the orchestrator's row (what it does now; its time shows on the beads) and the playhead: what lies under the beads' lanes.
+  axis(cx, t, m, s, at, { SW, SH, lanes, wide, now, still }) {
     const { lh } = lanes, foot = AXIS + lh * (m.order.length + 1), { x0, w, X } = wide, el = div().id("axis").absolute().inset_0(), bar = (x, y, bw, bh, c) => div().absolute().left(x).top(y).w(bw).h(bh).bg(c);
     let lx = -99, ld = "";
     for (let i = 0; i <= 10; i++) {
@@ -831,57 +861,85 @@ export class Wide {
       if (x - lx > 92 && x < x0 + w - 7 * text.length - 8) { el.child(div().absolute().left(x + 6).top(8).text_size(META).line_height("17px").text_color(t.muted).child(text)); lx = x; ld = d; }
     }
     el.child(bar(0, AXIS - 1, SW, 1, t.border)).child(bar(0, AXIS + lh - 1, SW, 1, t.border)).when(!wide.slim, (e) => e.child(slide(bar(wide.dots, 0, 1, foot, t.border).id("dots-edge"), SLIDE)));
-    // The orchestrator's row, on the same columns as the beads.
-    const mid = Math.round(AXIS + lh / 2), ink = now.you ? t.blocked : t.accent, mine = m.events.filter((e) => e.at <= at && m.byOrch(e));
     if (now.on) el.child(bar(0, AXIS, SW, lh - 1, tint(t.accent, "0f")));
-    el.child(this.lab(t, m, wide, { y: AXIS, h: lh, id: "orch", dot: this.dot(t, { turn: now.on || now.you ? "orch" : "waiting" }, ink, Boolean(now.on)), x: 14, key: "Orchestrator", title: now.text, work: this.logo(t, "orch", this.orchHarness(m), now.on ? "working" : "idle"), rest: null }));
-    if (mine.length) {
-      el.child(bar(X(mine[0].at), mid - 0.5, Math.max(1, X(mine.at(-1).at) - X(mine[0].at)), 1, t.input));
-      el.child(until(X(at) + 2, line(this.actsShape(m, wide, lh), tint(t.accent, "cc"))));
-    }
-    // The headings; the dependency icon heads the dots it opens.
+    el.child(this.lab(t, m, wide, { y: AXIS, h: lh, id: "orch", dot: this.dot(t, { turn: now.on || now.you ? "orch" : "waiting" }, now.you ? t.blocked : t.accent, Boolean(now.on)), x: 14, key: "Orchestrator", title: now.text, work: this.logo(t, "orch", this.orchHarness(m), now.on ? "working" : "idle"), rest: null }));
     el.child(h_flex().absolute().left(wide.dots + 14).top(0).h(AXIS - 1).items_center().text_size(META).text_color(t.muted).child(div().w(wide.key + 12 + wide.title + (wide.slim ? 0 : 14)).child("Bead")).when(!wide.slim, (e) => e.child("Agents")));
-    if (wide.fan) el.child(this.appear(this.branches(t, m, s, lanes, wide, focus), `branches-${m.epic.id}`, cx).opacity(still ? 1 : 0).transition("opacity", 130));
+    if (wide.fan) el.child(this.appear(div().absolute().inset_0().child(this.layers[0]), `branches-${m.epic.id}`, cx).opacity(still ? 1 : 0).transition("opacity", 130));
     const px = X(at);
     el.child(slide(bar(px - 0.75, 4, 1.5, foot - 4, t.accent).id("playhead"), this.playing ? TICK : 1)).child(slide(div().id("playhead-top").absolute().left(px - 4).top(2).size(8).rounded_full().bg(t.accent), this.playing ? TICK : 1));
-    if (this.Z === 1 && wide.can) el.child(div().absolute().left(5).top(2).child(this.iconButton(t, "dep", "branch", this.dep ? "Hide dependencies (d)" : "Show dependencies (d)", this.dep, (cx) => { this.dep = !this.dep; this.draw(cx); })));
     return el.child(div().id("axis-grab").absolute().left(x0 - 6).top(0).w(w + 22).h(AXIS - 2).cursor_ew_resize().on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.scrub = { x0, w }; this.scrubTo({ x: x0 - 6 + (e.local_position?.x ?? 0) / zoomOf() }, cx); }));
   }
 
   orchHarness(m) { const k = m.live ? this.terms?.find((x) => x.address === m.epic.metadata.session) : null, a = k?.program?.key ?? k?.status?.app; return a === "claude-code" ? "claude" : a === "antigravity" ? "agy" : a ?? null; }
 
   // One row's label: dot, key, title and agents, in the columns every row shares.
-  lab(t, m, wide, { y, h, id, dot, x, key, title, work, rest, on = false }) {
+  lab(t, m, wide, { y, h, id, dot, x, key, title, work, rest }) {
     const el = div().absolute().left(0).top(y).w(wide.x0).h(h), kx = wide.dots + 14, move = (e, name, left) => e.absolute().left(left).id(`${name}-${id}`).transition("left", { duration: SLIDE, easing: "ease-out" });
     const words = (text, w) => div().top(0).w(w).h(h - 1).line_height(`${h - 1}px`).truncate().child(text);
     el.child(move(dot, "d", x).top((h - 10) / 2)).child(move(words(key, wide.key).font_semibold(), "k", kx));
     if (wide.slim) return el;
-    el.child(move(words(title, wide.title).text_color(on ? t.foreground : t.muted), "t", kx + wide.key + 12));
+    el.child(move(words(title, wide.title).text_color(t.muted), "t", kx + wide.key + 12));
     const agents = move(h_flex().top(0).h(h - 1).w(wide.agents).items_center(), "a", kx + wide.key + 12 + wide.title + 14);
     if (work) agents.child(h_flex().w(wide.work).flex_none().child(work));
     if (rest) agents.child(work ? rest : div().ml(wide.work).child(rest));
     return el.child(agents);
   }
 
-  branches(t, m, s, lanes, wide, focus) {
-    const el = div().absolute().inset_0(), X = (id) => 4.5 + this.laneX(m, id, wide), Y = (id) => lanes.boxes.get(id).y - 0.5, mine = ([a, b]) => Boolean(focus) && (a === focus || b === focus);
-    for (const e of [...m.edges].sort((p, q) => mine(p) - mine(q))) {
-      const [a, b] = e, met = s.by[a].turn === "done", x1 = X(a), x2 = X(b), y1 = Y(a), y2 = Y(b), dx = x2 - x1, r = Math.min(7, Math.abs(dx)), p = PathBuilder.stroke(mine(e) ? 2 : 1.5).move_to(x1, y1);
-      if (r > 0.5) p.line_to(x1, y2 - r).curve_to(x1 + Math.sign(dx) * r, y2, x1, y2);
-      el.child(line(p.line_to(x2, y2).build(), tint(met ? t.done : t.muted, !focus ? "99" : mine(e) ? "ff" : "29")));
+  // The links are two shapes, those met and those not, kept while the pointer moves: only the focused bead's are drawn over
+  // them.
+  branches() {
+    const el = div().absolute().inset_0(), focus = this.focus();
+    if (!this.time?.wide.fan) return el;
+    const { t, m, s, lanes, wide } = this.time, X = (id) => 4.5 + this.laneX(m, id, wide), Y = (id) => lanes.boxes.get(id).y - 0.5, met = ([a]) => s.by[a].turn === "done";
+    const path = (edges, width) => {
+      const p = PathBuilder.stroke(width);
+      for (const [a, b] of edges) {
+        const x1 = X(a), x2 = X(b), y1 = Y(a), y2 = Y(b), dx = x2 - x1, r = Math.min(7, Math.abs(dx));
+        p.move_to(x1, y1);
+        if (r > 0.5) p.line_to(x1, y2 - r).curve_to(x1 + Math.sign(dx) * r, y2, x1, y2);
+        p.line_to(x2, y2);
+      }
+      return p.build();
+    };
+    const mine = focus ? m.edges.filter(([a, b]) => a === focus || b === focus) : [], bits = m.edges.map((e) => Number(met(e))).join("");
+    for (const done of [false, true]) {
+      const ink = done ? t.done : t.muted, all = m.edges.filter((e) => met(e) === done), over = mine.filter((e) => met(e) === done);
+      if (all.length) el.child(line(shape(m, `branches ${done} ${lanes.lh} ${bits}`, () => path(all, 1.5)), tint(ink, focus ? "29" : "99")));
+      if (over.length) el.child(line(shape(m, `branches ${done} ${lanes.lh} ${bits} ${focus}`, () => path(over, 2)), ink));
     }
     // Room around every dot, so a line that passes does not touch it.
-    return el.children(m.order.map((id) => div().absolute().left(X(id) - 6.5).top(Y(id) - 6.5).size(13).rounded_full().bg(t.canvas)));
+    return el.child(line(shape(m, `dots ${lanes.lh}`, () => {
+      const p = PathBuilder.fill();
+      for (const id of m.order) p.add_polygon(Array.from({ length: 16 }, (_, i) => [X(id) + 6.5 * Math.cos(i * Math.PI / 8), Y(id) + 6.5 * Math.sin(i * Math.PI / 8)]), true);
+      return p.build();
+    }), t.canvas));
   }
 
-  lane(el, cx, t, m, s, at, id, { act, on, wide, SW, lh }) {
+  // Over the rows: a light on the focused one, and with the branches open a shade on those it has no link to.
+  pointed() {
+    const el = div().absolute().inset_0(), focus = this.focus();
+    if (!this.time || !focus || this.open) return el;
+    const { t, m, at, lanes: { lh, boxes }, wide, SW } = this.time, row = (id, x, to) => div().absolute().left(x).top(boxes.get(id).y - lh / 2).w(to - x).h(lh - 1);
+    if (!boxes.has(focus)) return el;
+    if (wide.fan) {
+      const near = new Set([focus, ...m.edges.filter((e) => e.includes(focus)).flat()]);
+      // Up to the playhead, which stays whole.
+      el.children(m.order.filter((id) => !near.has(id)).map((id) => row(id, wide.dots + 1, wide.X(at) - 1).bg(tint(t.canvas, "73"))));
+    }
+    return el.child(row(focus, 0, SW).bg(tint(t.foreground, "12")));
+  }
+
+  lane(el, cx, t, m, s, at, id, { act, wide, SW, lh }) {
     const x = s.by[id], ink = this.turnInk(t, x), hue = act && this.tone(t, act), run = m.running(id, at), list = m.seenBy(id, at), px = wide.X(at), slim = wide.slim;
     const wait = list.length || x.turn === "done" ? [] : m.deps[id].filter((d) => s.by[d].turn !== "done");
-    if (on) el.bg(tint(t.foreground, "12")); else if (hue) el.bg(tint(hue, "0d"));
+    if (hue) el.bg(tint(hue, "0d"));
     const inside = this.appear(div().absolute().left(0).top(0).w(SW).h(lh), `lane-${id}`, cx);
     inside.child(div().absolute().left(0).top(lh - 1).w(SW).h(1).bg(t.border));
-    inside.child(this.lab(t, m, wide, { y: 0, h: lh, id, on, dot: this.dot(t, x, hue ?? ink, Boolean(hue)), x: this.laneX(m, id, wide), key: m.key[id], title: x.title,
+    inside.child(this.lab(t, m, wide, { y: 0, h: lh, id, dot: this.dot(t, x, hue ?? ink, Boolean(hue)), x: this.laneX(m, id, wide), key: m.key[id], title: x.title,
       work: list.some((a) => a.role === "worker") ? this.stack(t, marks(m, list.filter((a) => a.role === "worker"), at), `lw-${id}`) : null, rest: list.some((a) => a.role !== "worker") ? this.stack(t, marks(m, list.filter((a) => a.role !== "worker"), at), `lr-${id}`) : null }));
+    // The dot opens the branches it is part of.
+    if (this.Z === 1 && wide.can) { const says = this.dep ? "Hide dependencies (d)" : "Show dependencies (d)"; inside.child(div().id(`dep-${id}`).absolute().left(0).top(0).w(wide.dots).h(lh - 1).cursor_pointer().role("button").accessibility_label(says).tooltip(says).hover((e) => e.bg(tint(t.foreground, "12")))
+      .on_click((_e, cx) => { cx.stop_propagation(); this.dep = !this.dep; this.draw(cx); })); }
     this.trace(inside, t, m, id, at, wide.X, lh);
     if (run.length) inside.child(h_flex().absolute().left(px - 9).top((lh - 1) / 2 - 9).gap(3).children(run.map((a) => this.mark(t, m, a, "working"))));
     else if (wait.length && !slim) {
@@ -891,20 +949,27 @@ export class Wide {
     return el.child(inside);
   }
 
-  // One bead's work up to `at`: workers above the line, reviews below, a dot where it merged. The timeline and the bead
-  // card share it; only the scale (X) and the row's height differ. `pressed`: the card's bars pick their agent.
+  // One bead's work up to `at`: on top the time it was with the orchestrator or waited on you, with a dot where it merged,
+  // then the workers, then the reviews. The timeline and the bead card share it; the scale (X) and the row's height
+  // differ. `pressed`: the card's bars pick their agent.
   trace(el, t, m, id, at, X, h, pressed = null) {
-    const all = m.agentsOf[id], y = Math.round(h / 2), bh = Math.min(pressed ? 12 : 9, h * 0.34), from = all[0]?.start, done = m.done(id);
-    if (from && from <= at) el.child(div().absolute().left(X(from)).top(y - 0.5).h(1).w(Math.max(0, X(Math.min(at, m.workEnd(id))) - X(from))).bg(t.input));
+    const all = m.agentsOf[id], { y, p, bh } = tracks(h, Boolean(pressed)), top0 = y - p, dot = pressed ? 13 : Math.min(13, h * 0.42), done = m.done(id);
+    for (const who of ["orch", "you"]) {
+      const ink = tint(this.tone(t, who), "99"), mine = m.gaps(id).filter((g) => g.who === who && g.from < at);
+      if (!mine.length) continue;
+      if (!pressed) { el.child(until(X(at), line(this.gapShape(m, id, who, X, h), ink))); continue; }
+      for (const [i, g] of mine.entries()) { const to = Math.min(g.to, at); el.child(div().id(`gap-${who}-${i}`).absolute().left(X(g.from)).top(top0 - bh / 2).w(Math.max(1.5, X(to) - X(g.from))).h(bh).rounded(2).bg(ink).when(Boolean(this.pick), (b) => b.opacity(0.3))
+        .tooltip(`${who === "you" ? "Waiting on you" : "With the orchestrator"} ${took(0, to - g.from)}, ${hm(g.from)}${g.to < m.T1 ? ` to ${hm(g.to)}` : ""}`)); }
+    }
     for (const role of ["worker", "reviewer"]) {
-      const ink = this.tone(t, role), top = role === "worker" ? y - 1 - bh : y + 1, mine = all.filter((a) => a.role === role && a.spans.some(([x]) => x <= at));
+      const ink = this.tone(t, role), top = y + (role === "worker" ? 0 : p) - bh / 2, mine = all.filter((a) => a.role === role && a.spans.some(([x]) => x <= at));
       if (!mine.length) continue;
       if (!pressed) { el.child(until(X(at), line(this.workShape(m, id, role, X, h), ink))); continue; }
       const spans = mine.flatMap((a) => a.spans.filter(([x]) => x <= at).map(([x, e]) => ({ a, x, e, l: X(x), r: Math.max(X(x) + 1.5, X(Math.min(e, at, m.T1))) })));
       for (const [i, { a, x, e, l, r }] of spans.entries()) el.child(div().id(`bar-${a.id}-${i}`).absolute().left(l).top(top).w(r - l).h(bh).rounded(2).bg(ink).when(Boolean(this.pick) && this.pick !== a.id, (b) => b.opacity(0.3)).cursor_pointer()
         .tooltip(`${shortName(a)}, ${HARNESS[a.harness] ?? "harness not recorded"}, ${hm(x)}${e < m.T1 ? ` to ${hm(e)}` : ""}`).on_click((_e, cx) => { cx.stop_propagation(); pressed(a, cx); }));
     }
-    if (done && done.at <= at) el.child(div().id(`merged-${id}`).absolute().left(X(done.at) - 6.5).top(y - 6.5).size(13).rounded_full().border_2().border_color(t.canvas).bg(t.done).tooltip(`${evWord(done)} ${hm(done.at)}`));
+    if (done && done.at <= at) el.child(div().id(`merged-${id}`).absolute().left(X(done.at) - dot / 2).top(top0 - dot / 2).size(dot).rounded_full().border_2().border_color(t.canvas).bg(t.done).tooltip(`${evWord(done)} ${hm(done.at)}`));
   }
 
   // ----- the bead's card ---------------------------------------------------------------------------------------------
@@ -946,14 +1011,14 @@ export class Wide {
     return el;
   }
 
-  // The bead's work over time: workers above, reviews below, and how long each took. A bar picks its agent.
+  // The bead's work over time: the orchestrator, workers, reviews, and how long each took. An agent's bar picks it.
   cardTrace(t, m, at, id, IW, agents) {
-    const L = 78, R = 72, w = IW - L - R, [a, b] = m.reach(id), X = (x) => (w * (m.ax(x) - a)) / (b - a), sum = (role) => agents.filter((x) => x.role === role).reduce((n, x) => n + m.worked(x, at), 0), rv = sum("reviewer");
-    const words = (one, two) => v_flex().absolute().top(27).line_height("18px").text_size(META).child(one).child(two), track = div().absolute().left(L).top(26).w(w).h(38), el = div().flex_none().relative().w(IW).h(74).rounded(10).bg(t.canvas);
+    const L = 104, R = 72, TH = LANEH * 3, w = IW - L - R, [a, b] = m.reach(id), X = (x) => (w * (m.ax(x) - a)) / (b - a), sum = (role) => agents.filter((x) => x.role === role).reduce((n, x) => n + m.worked(x, at), 0), rv = sum("reviewer"), orch = m.gaps(id).filter((g) => g.who === "orch").reduce((n, g) => n + Math.max(0, Math.min(g.to, at) - g.from), 0);
+    const words = (...list) => v_flex().absolute().top(27).line_height(`${LANEH}px`).text_size(META).children(list), track = div().absolute().left(L).top(27).w(w).h(TH), el = div().flex_none().relative().w(IW).h(TH + 37).rounded(10).bg(t.canvas);
     let ld = "";
-    for (const f of [0, 0.25, 0.5, 0.75]) { const x = m.un(a + f * (b - a)), d = day(x), text = d === ld ? hm(x) : `${d} ${hm(x)}`; ld = d; el.child(div().absolute().left(L + f * w).top(8).h(56).pl(7).border_l_1().border_color(t.border).text_size(META).line_height("17px").text_color(t.muted).child(w > 420 || f === 0 || f === 0.5 ? text : "")); }
-    this.trace(track, t, m, id, at, X, 38, (x, cx) => { this.pick = this.pick === x.id ? null : x.id; if (this.pick) this.tab = "activity"; this.draw(cx); });
-    return el.child(words("Worker", "Reviews").left(14)).child(track).child(words(took(0, sum("worker")), rv ? took(0, rv) : "None").right(14).items_end());
+    for (const f of [0, 0.25, 0.5, 0.75]) { const x = m.un(a + f * (b - a)), d = day(x), text = d === ld ? hm(x) : `${d} ${hm(x)}`; ld = d; el.child(div().absolute().left(L + f * w).top(8).h(TH + 19).pl(7).border_l_1().border_color(t.border).text_size(META).line_height("17px").text_color(t.muted).child(w > 420 || f === 0 || f === 0.5 ? text : "")); }
+    this.trace(track, t, m, id, at, X, TH, (x, cx) => { this.pick = this.pick === x.id ? null : x.id; if (this.pick) this.tab = "activity"; this.draw(cx); });
+    return el.child(words("Orchestrator", "Worker", "Reviews").left(14)).child(track).child(words(orch ? took(0, orch) : "None", took(0, sum("worker")), rv ? took(0, rv) : "None").right(14).items_end());
   }
 
   // Details (what the bead asks for) or Activity (what happened on it, of the picked agent if there is one).
@@ -1021,7 +1086,7 @@ export class Wide {
     return v_flex().id("feed").absolute().left(x).top(0).w(w).h(h).pt(12).border_l_1().border_color(t.border).child(div().flex_none().px(14).pb(8).font_semibold().child(m.live && this.T === null ? "Live activity" : "Activity"))
       .child(v_flex().id("feed-rows").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scrolls.feed).on_hover((on) => { this.over = on ? "feed" : this.over === "feed" ? null : this.over; })
         .children(list.map((e, i) => h_flex().id(`ev-${i}`).h(28).flex_none().px(14).gap(8).items_center().text_size(META).cursor_pointer().role("button").hover((b) => b.bg(t.raised)).on_click((_e, cx) => this.go(Math.max(2, Math.round(this.Z)), cx, e.task))
-          .on_hover((on, cx) => { const to = on ? e.task : this.hover === e.task ? null : this.hover; if (!this.open && this.hover !== to) { this.hover = to; this.draw(cx); } })
+          .on_hover((on, cx) => { const to = on ? e.task : this.hover === e.task ? null : this.hover; if (!this.open && this.hover !== to) this.hoverOn(to, cx); })
           .child(div().size(7).flex_none().rounded_full().bg(this.tone(t, evTone(e)))).child(div().w(38).flex_none().text_color(t.muted).child(hm(e.at))).child(cut(m.key[e.task]).max_w(92).flex_none().font_semibold()).child(cut(evWord(e)).flex_1().text_color(t.muted)))));
   }
 
