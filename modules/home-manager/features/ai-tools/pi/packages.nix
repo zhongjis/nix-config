@@ -26,7 +26,6 @@ in {
       [
         "git:github.com/davebcn87/pi-autoresearch@v2.4.0"
         "git:github.com/nicobailon/pi-web-access@v0.48.0"
-        "git:github.com/jlsalvador/pi-simple-background-tasks@v0.6.0"
         "git:github.com/nicobailon/pi-intercom@v0.19.0"
         "git:github.com/championswimmer/pi-context-usage@v2.1.1"
         "git:github.com/championswimmer/pi-cache-graph@v1.2.2"
