@@ -6,45 +6,41 @@
 // After /new, an `orch:orchestrator` terminal runs `orch epic stop`: a new session ends orchestrator mode.
 // Its output comes back in context on the next turn, since compaction summarizes the session's state away.
 // A script that is missing or not executable is named instead.
+// The foreground TUI runs the one-shot inbox outside background jobs. Only orch decides who receives reports.
 // @ts-nocheck
 
 import { execFile } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
-
-const run = (file, args, env) =>
-  new Promise((resolve) => execFile(file, args, { env, timeout: 10_000 }, (error, stdout) => resolve(error ? "" : stdout)));
+import { createInbox, run, terminalSnapshot } from "./pi-inbox.ts";
 
 // Resolve orch with Node filesystem checks; herdr-app mods (revive.js) lack them and probe through exec.
+const executable = candidate => {
+  try {
+    if (!statSync(candidate).isFile()) return false;
+    accessSync(candidate, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
 const findOrch = (env) =>
   [
     ...env.PATH.split(":").map((dir) => `${dir || "."}/orch`),
     `${env.HOME}/.nix-profile/bin/orch`, `/etc/profiles/per-user/${env.USER}/bin/orch`,
-  ].find((candidate) => {
-    try {
-      if (!statSync(candidate).isFile()) return false;
-      accessSync(candidate, constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
+  ].find(executable);
 
-const contextLabel = async (terminal, env) => {
-  try {
-    return JSON.parse(await run("hc", ["get", terminal, "--json"], env))?.labels?.["orch-context"];
-  } catch {
-    return undefined;
-  }
-};
+const contextLabel = async (terminal, env) => (await terminalSnapshot(terminal, env))?.context;
 
 export default function (pi) {
   const terminal = process.env.HC_TERMINAL_ID;
   if (!terminal) return;
   // `hc` lives in ~/.local/bin, which a terminal's PATH may lack.
-  const env = { ...process.env, PATH: `${process.env.PATH ?? ""}:${homedir()}/.local/bin` };
+  const env = { ...process.env, PATH: process.env.PATH ?? "" };
+  if (!env.PATH.split(":").some(dir => executable(`${dir || "."}/hc`))) env.PATH += `:${env.HOME ?? homedir()}/.local/bin`;
   for (const key of ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "COPILOT_AGENT_SESSION_ID"]) delete env[key];
   let isTui = false;
+  const inbox = createInbox(terminal, (message, options) => pi.sendMessage(message, options));
   const runningBg = new Set();
   const terminalBg = new Set();
   let bgWrite = Promise.resolve();
@@ -53,20 +49,22 @@ export default function (pi) {
     bgWrite = bgWrite.then(() => run("hc", ["label", terminal, value], env));
   };
   let resumed = "";
+  let compacted = false;
   pi.on("session_start", async (event, ctx) => {
+    const { signal, start } = inbox.begin();
     // Headless runs (RPC, JSON, print) inherit the terminal id from their parent; only the TUI owns the pane.
     isTui = ctx?.mode === "tui";
     if (!isTui) return;
     // A new session ends orchestrator mode, as --off does; worker terminals are left alone.
     resumed = "";
+    compacted = false;
     let switchOwner = false;
     if (event?.reason === "new") {
-      const snapshot = await run("hc", ["get", terminal, "--json"], env);
-      if (!snapshot) return;
-      const labels = JSON.parse(snapshot).labels;
-      if (labels?.["orch-owner"]) {
+      const snapshot = await terminalSnapshot(terminal, env);
+      if (signal.aborted) return;
+      if (snapshot?.owner) {
         switchOwner = true;
-      } else if (labels?.["orch-context"] === "orch:orchestrator") {
+      } else if (snapshot?.context === "orch:orchestrator") {
         const orch = findOrch(env);
         const legacy = { ...env };
         for (const key of ["PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"]) delete legacy[key];
@@ -86,15 +84,17 @@ export default function (pi) {
     if (typeof id !== "string" || !id) return;
     env.PI_SESSION_ID = id;
     const labeled = await new Promise(resolve => execFile("hc", ["label", terminal, `resume=pi --session ${id}`], { env }, error => resolve(!error)));
+    if (signal.aborted) return;
     if (!labeled) {
       ctx.ui?.notify?.("Herdr can't resume this session after a reboot: hc label failed", "warning");
       return;
     }
     const orch = findOrch(env);
-    if (orch && (switchOwner || event?.reason !== "new") && (await contextLabel(terminal, env)) !== "orch:worker") {
-      const content = await run(orch, ["mode", "resume"], env);
-      if (!switchOwner) resumed = content.trim();
-    }
+    if (!orch) return;
+    const content = await start({
+      orch, env, warn: message => ctx.ui?.notify?.(message, "warning"),
+    }, switchOwner ? "switch" : event?.reason === "new" ? "skip" : "restore");
+    if (!signal.aborted && content !== undefined) resumed = content;
   });
 
   // Best effort: `model=<provider>/<id>` lets an orchestrator read this Pi's model family without the screen.
@@ -122,15 +122,18 @@ export default function (pi) {
     }
   });
   pi.on("session_shutdown", () => {
+    inbox.stop();
     if (!isTui) return;
     runningBg.clear();
     labelBg();
   });
 
+  pi.on("agent_end", inbox.endTurn);
+
   // Best effort: a missing label, script or hc only loses the reminder.
-  let compacted = false;
-  pi.on("session_compact", () => {
+  pi.on("session_compact", async () => {
     compacted = true;
+    await inbox.compact();
   });
   pi.on("before_agent_start", async () => {
     if (resumed && !compacted) {

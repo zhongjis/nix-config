@@ -5,8 +5,8 @@
 // only from the terminal's own foreground Codex; agy does too. Copilot skips sub-agents, as Claude does.
 // Run: nix shell nixpkgs#nodejs nixpkgs#jq --command node --test modules/home-manager/services/herdr-app/tests/session-integrations.mjs
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -28,8 +28,248 @@ function fixture(orchestrator, stubOrch = true) {
   return { root, env, calls: () => readFileSync(join(root, "calls"), "utf8") };
 }
 
+test("Claude registers the same async wake for SessionStart and Stop", () => {
+  const { hooks } = JSON.parse(readFileSync(join(dir, "claude-plugin/hooks/hooks.json")));
+  const wake = event => hooks[event].flatMap(group => group.hooks).find(h => h.asyncRewake);
+  assert.ok(wake("Stop"));
+  assert.deepEqual(wake("SessionStart"), wake("Stop"));
+});
+
+const pointer = "task=t agent=a report=r kind=done";
+
+function claudeInbox(t, pid = process.pid) {
+  const f = fixture(false);
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const stub = (name, script) => writeFileSync(join(f.root, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  writeFileSync(join(f.root, "labels.json"), JSON.stringify({ foreground: { pid } }));
+  Object.assign(f.env, {
+    ORCH_INBOX_VERIFIED: "1", PI_SESSION_ID: "parent", HERDR_INBOX_TIMEOUT: join(f.root, "inbox-timeout"),
+    XDG_CACHE_HOME: join(f.root, "cache"), XDG_STATE_HOME: join(f.root, "state"),
+  });
+  delete f.env.OSC7577_TOKEN;
+  stub("inbox-timeout", '[ "$1" = --foreground ] && [ "$2" -gt 0 ] || exit 2; shift 2; exec "$@"');
+  stub("sleep", `printf 'sleep %s\\n' "$1" >> "$HOME/trace"`);
+  stub("orch", `
+printf '%s\\n' "$*" >> "$HOME/trace"
+[ "$ORCH_INBOX_PID:$CLAUDE_CODE_SESSION_ID:$PI_SESSION_ID" = "${process.pid}:abc-123:" ] || exit 4
+[ "$STATUS" != empty ] || exit 0
+printf '%s\\n' '${pointer}'
+exit "$STATUS"
+`);
+  const wake = (extra = {}) => spawnSync("bash", [join(dir, "claude-inbox.sh")], {
+    env: f.env, encoding: "utf8", timeout: 2000,
+    input: JSON.stringify({ session_id: "abc-123", ...extra }),
+  });
+  return {
+    ...f, stub, wake, logDir: join(f.env.XDG_STATE_HOME, "orch/inbox"),
+    trace: () => readFileSync(join(f.root, "trace"), "utf8").trim().split("\n"),
+  };
+}
+
+function claudeWake(t, status, { input, pid } = {}) {
+  const f = claudeInbox(t, pid);
+  f.env.STATUS = status;
+  const result = f.wake(input);
+  return { ...result, invoked: existsSync(join(f.root, "trace")) };
+}
+
+test("Claude wakes with a pointer from the foreground session", (t) => {
+  const result = claudeWake(t, 0);
+  assert.equal(result.status, 2);
+  assert.equal(result.stderr.trim(), pointer);
+});
+for (const status of [2, 4, 5, "empty"]) {
+  test(`Claude does not wake on waiter result ${status}`, (t) => assert.equal(claudeWake(t, status).status, 0));
+}
+test("Claude skips nested sessions", (t) => assert.equal(claudeWake(t, 0, { input: { agent_id: "nested" } }).status, 0));
+test("Claude skips malformed sessions", (t) => assert.equal(claudeWake(t, 0, { input: { session_id: [123] } }).invoked, false));
+test("Claude skips background sessions", (t) => assert.equal(claudeWake(t, 0, { pid: process.pid + 1 }).status, 0));
+
 const claude = (f, source) =>
   execFileSync("sh", [join(dir, "claude.sh")], { env: f.env, input: JSON.stringify({ session_id: "abc-123", source }) }).toString();
+
+for (const status of [1, 129, 130, 131, 137, 139, 143]) {
+  test(`Claude retries waiter exit ${status} after a delay and wakes with only the pointer`, (t) => {
+    const f = claudeInbox(t);
+    f.stub("orch", `
+printf '%s\\n' "$*" >> "$HOME/trace"
+if [ ! -f "$HOME/attempted" ]; then
+  touch "$HOME/attempted"
+  echo 'wait failed' >&2
+  exit ${status}
+fi
+printf '%s\\n' '${pointer}'
+`);
+    const result = f.wake();
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr, `${pointer}\n`);
+    assert.deepEqual(f.trace(), ["inbox wait", "sleep 5", "inbox wait"]);
+  });
+}
+
+test("Claude logs a stable event, status and correlation fields on every failure line", (t) => {
+  const f = claudeInbox(t);
+  f.stub("orch", `
+if [ ! -f "$HOME/attempted" ]; then
+  touch "$HOME/attempted"
+  printf 'wait interrupted\\n' >&2
+  exit 137
+fi
+printf 'usage error\\n\\n  detail with \\134 and no final newline' >&2
+exit 2
+`);
+  assert.equal(f.wake().status, 0);
+  const [log] = readdirSync(f.logDir);
+  const lines = readFileSync(join(f.logDir, log), "utf8").trimEnd().split("\n");
+  const records = lines.map((line) => {
+    const record = line.match(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z terminal=t1 thread=abc-123 event=inbox_wait_failed status=(\d+)(?: detail=(.*))?$/);
+    assert.ok(record, `Missing failure fields: ${line}`);
+    return [Number(record[1]), record[2]];
+  });
+  assert.deepEqual(records, [
+    [137, undefined], [137, "wait interrupted"],
+    [2, undefined], [2, "usage error"], [2, ""], [2, "  detail with \\ and no final newline"],
+  ]);
+});
+
+test("Claude prunes its 14-day inbox logs at startup, leaving recent and other adapters' logs alone", (t) => {
+  const f = claudeInbox(t);
+  f.env.STATUS = "empty";
+  mkdirSync(f.logDir, { recursive: true });
+  for (const [name, hours] of [["claude.old", 14 * 24 + 1], ["claude.recent", 14 * 24 - 1], ["waiter.other", 30 * 24]]) {
+    const path = join(f.logDir, name);
+    writeFileSync(path, "diagnostic");
+    const time = new Date(Date.now() - hours * 60 * 60 * 1000);
+    utimesSync(path, time, time);
+  }
+  assert.equal(f.wake().status, 0);
+  assert.deepEqual(readdirSync(f.logDir).sort(), ["claude.recent", "waiter.other"]);
+});
+
+test("Claude does not retry or wake when the waiter reports role_denied", (t) => {
+  const f = claudeInbox(t);
+  f.stub("orch", `
+printf '%s\\n' "$*" >> "$HOME/trace"
+echo 'error=role_denied message=not-assigned' >&2
+exit 1
+`);
+  const result = f.wake();
+  assert.equal(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.deepEqual(f.trace(), ["inbox wait"]);
+});
+
+test("Claude emits a rearm wake on expiry from the supplied timeout executable", (t) => {
+  const f = claudeInbox(t);
+  f.stub("inbox-timeout", `echo 'timeout' >> "$HOME/trace"; exit 124`);
+  const result = f.wake();
+  assert.equal(result.status, 2);
+  assert.equal(result.stdout, "");
+  assert.ok(result.stderr.trim());
+  assert.doesNotMatch(result.stderr, /task=\S+ agent=\S+ report=\S+ kind=\S+/);
+  assert.deepEqual(f.trace(), ["timeout"]);
+});
+
+test("Claude does not look up ownership or wait without the inbox declaration", (t) => {
+  const f = claudeInbox(t);
+  delete f.env.ORCH_INBOX_VERIFIED;
+  assert.equal(f.wake().status, 0);
+  assert.equal(existsSync(join(f.root, "calls")), false);
+  assert.equal(existsSync(join(f.root, "trace")), false);
+});
+
+test("Claude retries a failed foreground lookup before waiting at Stop", (t) => {
+  const f = claudeInbox(t);
+  f.env.STATUS = "0";
+  f.stub("hc", `
+if [ ! -f "$HOME/lookup" ]; then
+  touch "$HOME/lookup"
+  echo 'herdr unavailable' >&2
+  exit 1
+fi
+cat "$HOME/labels.json"
+`);
+  const result = f.wake({ hook_event_name: "Stop" });
+  assert.equal(result.status, 2);
+  assert.equal(result.stderr, `${pointer}\n`);
+  assert.deepEqual(f.trace(), ["sleep 5", "inbox wait"]);
+});
+
+test("Claude consumes the successful synchronous resume marker without repeating resume", (t) => {
+  const f = claudeInbox(t);
+  const marker = join(f.env.XDG_CACHE_HOME, "orch", `resumed-${process.pid}-abc-123`);
+  f.stub("orch", `
+printf '%s\\n' "$*" >> "$HOME/trace"
+case "$*" in
+  'mode resume') echo 'restored context' ;;
+  'inbox wait') printf '%s\\n' '${pointer}' ;;
+esac
+`);
+  assert.equal(JSON.parse(claude(f, "resume")).hookSpecificOutput.additionalContext, "restored context");
+  assert.equal(existsSync(marker), true);
+  const result = f.wake({ source: "resume" });
+  assert.equal(result.status, 2);
+  assert.equal(result.stderr, `${pointer}\n`);
+  assert.equal(existsSync(marker), false);
+  assert.deepEqual(f.trace(), ["mode resume", "inbox wait"]);
+});
+
+test("Claude retries failed synchronous resume in the async hook before waiting", (t) => {
+  const f = claudeInbox(t);
+  f.stub("orch", `
+printf '%s\\n' "$*" >> "$HOME/trace"
+case "$*" in
+  'mode resume')
+    echo 'resume context, never a wake'
+    [ -n "$ORCH_INBOX_PID" ] || exit 1
+    if [ ! -f "$HOME/retried" ]; then touch "$HOME/retried"; echo 'resume failed' >&2; exit 1; fi ;;
+  'inbox wait') printf '%s\\n' '${pointer}' ;;
+esac
+`);
+  delete f.env.ORCH_INBOX_PID;
+  assert.equal(claude(f, "resume"), "");
+  const result = f.wake({ source: "resume" });
+  assert.equal(result.status, 2);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, `${pointer}\n`);
+  assert.deepEqual(f.trace(), ["mode resume", "mode resume", "sleep 5", "mode resume", "inbox wait"]);
+});
+
+test("Claude stops retrying a resume that another terminal owns", (t) => {
+  const f = claudeInbox(t);
+  f.stub("orch", `
+printf '%s\\n' "$*" >> "$HOME/trace"
+echo 'error=conversation_in_use message="conversation already bound to t9"' >&2
+exit 1
+`);
+  mkdirSync(join(f.env.XDG_CACHE_HOME, "orch"), { recursive: true });
+  writeFileSync(join(f.env.XDG_CACHE_HOME, "orch", `resumed-${process.pid}-abc-123.failed`), "");
+  const result = f.wake({ source: "resume" });
+  assert.equal(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.deepEqual(f.trace(), ["mode resume"]);
+});
+
+test("Claude's hook ends with its harness while Herdr is unavailable", (t) => {
+  const f = claudeInbox(t);
+  // The first lookup outlives the harness. The cap ends a leaked hook so the test fails instead of hanging.
+  f.stub("hc", `
+touch "$HOME/started"
+while kill -0 "$ORCH_INBOX_PID" 2>/dev/null; do /bin/sh -c :; done
+echo lookup >> "$HOME/trace"
+[ "$(wc -l < "$HOME/trace")" -lt 20 ] || { echo '{"pid":1}'; exit 0; }
+exit 1
+`);
+  const harness = `
+const child = require("node:child_process").spawn("bash", [process.argv[1]], { stdio: ["pipe", "inherit", "inherit"] });
+child.stdin.end('{"session_id":"abc-123"}');
+setInterval(() => { if (require("node:fs").existsSync(process.env.HOME + "/started")) process.exit(); }, 10);
+`;
+  // The hook holds the output pipes, so this returns once both have ended.
+  spawnSync(process.execPath, ["-e", harness, join(dir, "claude-inbox.sh")], { env: f.env, encoding: "utf8", timeout: 5000 });
+  assert.deepEqual(f.trace(), ["lookup", "sleep 5"]);
+});
 
 test("claude: compaction on an orchestrator terminal injects the script output", () => {
   const f = fixture(true);
@@ -89,7 +329,7 @@ for (const role of ["orchestrator", "worker"]) for (const mode of ["path", "prof
         assert.equal(result.message.content, "restored CLI context");
         const command = role === "worker" ? "agent context" : "epic context";
         assert.deepEqual(readFileSync(join(f.root, "orch-calls"), "utf8").trim().split("\n"),
-          [command, command]);
+          role === "worker" ? [command, command] : ["mode resume", command, command]);
       }
     } finally {
       process.env = saved;

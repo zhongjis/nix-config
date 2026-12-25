@@ -1,7 +1,11 @@
 {
   "hooks": {
     "SessionStart": [
-      { "hooks": [{ "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/../claude.sh\"", "timeout": 10 }] }
+      { "hooks": [{ "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/../claude.sh\"", "timeout": 10 }] },
+      { "hooks": [{"type":"command","command":"bash \"${CLAUDE_PLUGIN_ROOT}/../claude-inbox.sh\"","asyncRewake":true,"timeout":86400}] }
+    ],
+    "Stop": [
+      { "hooks": [{"type":"command","command":"bash \"${CLAUDE_PLUGIN_ROOT}/../claude-inbox.sh\"","asyncRewake":true,"timeout":86400}] }
     ]
   }
 }

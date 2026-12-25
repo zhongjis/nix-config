@@ -51,8 +51,16 @@ model=$(printf '%s' "$input" | jq -r '.model | if type == "string" then . elif t
 export CLAUDE_CODE_SESSION_ID="$id"
 case "$input" in
   *'"source"'*'"resume"'*)
-    context=$(orch mode resume) || exit 0
-    [ -z "$context" ] || printf '%s' "$context" | jq -Rs '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: .}}'
+    failed=
+    context=$(orch mode resume) || failed=.failed
+    # The parallel waiter starts only after a successful resume; it retries a failed one itself.
+    if [ "${ORCH_INBOX_VERIFIED:-}" = 1 ]; then
+      . "$(dirname "$0")/osc7577.sh"
+      ready="${XDG_CACHE_HOME:-$HOME/.cache}/orch"
+      mkdir -p "$ready" && touch "$ready/resumed-$(agent_pid)-$id$failed"
+    fi
+    [ -z "$failed" ] && [ -n "$context" ] &&
+      printf '%s' "$context" | jq -Rs '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: .}}'
     exit 0 ;;
 esac
 case "$input" in *'"source"'*'"compact"'*) source=compact ;; *) exit 0 ;; esac
@@ -69,7 +77,9 @@ if [ "$script" = orch:orchestrator ] || [ "$script" = orch:worker ]; then
   done
   [ -n "$orch" ] || exit 0
   if [ "$script" = orch:worker ]; then context=$("$orch" agent context 2>/dev/null) || exit 0
-  else context=$("$orch" epic context 2>/dev/null) || exit 0
+  else
+    "$orch" mode resume >/dev/null 2>&1 || :
+    context=$("$orch" epic context 2>/dev/null) || exit 0
   fi
 elif [ -f "$script" ] && [ -x "$script" ]; then
   context=$("$script" 2>/dev/null) || exit 0

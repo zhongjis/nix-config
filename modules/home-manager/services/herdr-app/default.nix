@@ -21,6 +21,8 @@
   # panda-focus's session hooks, passed per launch instead of installed into Claude Code, Pi, Codex and Copilot.
   # agy has no per-launch plugin flag: its hook is a plugin linked into agy's plugins folder below.
   integrations = "${config.xdg.configHome}/herdr-app/mods/panda-focus/integrations";
+  # The writable mod copy has no executable bits. orch execs delivery commands directly.
+  deliver = name: pkgs.writeShellScript "${name}-inbox-deliver" (builtins.readFile ./mods/panda-focus/integrations/${name}-inbox-deliver.sh);
   # Shim only the agents this profile installs.
   aiToolOn = name: (config.myHomeManager.ai-tools.enable or false) && (config.myHomeManager.ai-tools.${name}.enable or false);
   # Runs the next `name` on PATH after itself; inside Herdr (HC_TERMINAL_ID) it adds `flags`.
@@ -33,7 +35,21 @@
         if [ -x "$d/${name}" ] && ! [ "$d/${name}" -ef "$0" ]; then real=$d/${name}; break; fi
       done
       [ -n "$real" ] || { echo "${name}: not found on PATH" >&2; exit 127; }
+      unset ORCH_INBOX_VERIFIED
       [ -n "''${HC_TERMINAL_ID:-}" ] || exec "$real" "$@"
+      ${lib.optionalString (name == "codex") ''
+        # queue rejects the hook trust flag added by our interactive Codex wrapper.
+        if [[ ''${1:-} == queue ]]; then exec ${inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.codex}/bin/codex "$@"; fi
+        export HERDR_CODEX_PATH="$PATH"
+      ''}
+      ${lib.optionalString (lib.elem name ["claude" "pi" "codex"]) ''
+        ${builtins.readFile ./scripts/inbox-launch.sh}
+        if inbox_tui ${name} "$@" && ${pkgs.coreutils}/bin/timeout 2 orch inbox wait --help >/dev/null 2>&1; then
+          export ORCH_INBOX_VERIFIED=1
+          ${lib.optionalString (name == "claude") ''export HERDR_INBOX_TIMEOUT=${pkgs.coreutils}/bin/timeout''}
+          ${lib.optionalString (name == "codex") ''[[ $daemon == off ]] || set -- --no-daemon "$@"''}
+        fi
+      ''}
       exec "$real" ${flags} "$@"
     '';
   agentShims = pkgs.symlinkJoin {
@@ -42,7 +58,8 @@
       lib.optional (aiToolOn "claude-code") (agentShim "claude" "--plugin-dir ${lib.escapeShellArg "${integrations}/claude-plugin"}")
       ++ lib.optional (aiToolOn "pi") (agentShim "pi" "-e ${lib.escapeShellArg "${integrations}/pi.ts"}")
       # Codex runs an inline hook only once trusted (/hooks); the trust is kept in ~/.codex/config.toml.
-      ++ lib.optional (aiToolOn "codex") (agentShim "codex" "-c ${lib.escapeShellArg ''hooks.SessionStart=[{hooks=[{type="command",command="sh ${integrations}/codex.sh",timeout=10}]}]''}")
+      ++ lib.optional (aiToolOn "codex") (agentShim "codex" "-c ${lib.escapeShellArg ''hooks.SessionStart=[{hooks=[{type="command",command="exec env ORCH_INBOX_PYTHON=${pkgs.python3}/bin/python3 sh ${integrations}/codex.sh --inbox ${deliver "codex"}",timeout=10}]}]''}")
+      ++ lib.optional (config.programs.antigravity-cli.enable or false) (agentShim "agy" "")
       ++ lib.optional (aiToolOn "copilot") (agentShim "copilot" "--plugin-dir ${lib.escapeShellArg "${integrations}/copilot-plugin"}");
   };
 in {
@@ -70,7 +87,7 @@ in {
       herdr-resume.SessionStart = [
         {
           type = "command";
-          command = "sh ${lib.escapeShellArg "${integrations}/agy.sh"}";
+          command = "env ORCH_INBOX_PYTHON=${pkgs.python3}/bin/python3 sh ${lib.escapeShellArg "${integrations}/agy.sh"} --inbox ${deliver "agy"}";
         }
       ];
     };

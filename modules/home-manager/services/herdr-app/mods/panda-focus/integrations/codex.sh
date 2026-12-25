@@ -11,23 +11,35 @@ input=$(cat)
 id=$(printf '%s' "$input" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F-]*\)".*/\1/p')
 [ -n "$id" ] || exit 0
 # `hc` lives in ~/.local/bin, which a terminal's PATH may lack.
-PATH="$PATH:$HOME/.local/bin"
+# Codex runs hooks under a login shell, which can replace the shim's PATH.
+PATH="${HERDR_CODEX_PATH:-$PATH}"
+command -v hc >/dev/null || PATH="$PATH:$HOME/.local/bin"
 # The hook runs as a child of Codex itself: only the terminal's foreground Codex may label it.
+# Before Herdr records the foreground, its directly launched process is available as .pid.
 # Without jq the check is skipped, as a nested `codex exec` is rare.
 if command -v jq >/dev/null; then
-  fg=$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null | jq -r '.foreground.pid // empty' 2>/dev/null)
+  snapshot=$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null)
+  fg=$(printf '%s' "$snapshot" | jq -r '.foreground.pid // empty' 2>/dev/null)
   [ -z "$fg" ] || [ "$fg" = "$PPID" ] || exit 0
+  if [ -z "$fg" ] && [ "$(printf '%s' "$snapshot" | jq -r '.pid // empty' 2>/dev/null)" = "$PPID" ]; then
+    fg=$PPID
+  fi
 fi
 hc label "$HC_TERMINAL_ID" "resume=codex --no-daemon resume $id" >/dev/null || {
   echo "Herdr can't resume this session after a reboot: hc label failed" >&2
   exit 1
 }
 # The core brings it back itself (osc7577.sh); only a Codex checked to be the foreground one reports.
-. "$(dirname "$0")/osc7577.sh"
+integrations=$(dirname "$0")
+. "$integrations/osc7577.sh"
 [ "${fg:-}" != "$PPID" ] || resume_report "$PPID" codex --no-daemon resume "$id"
 
 if [ "${fg:-}" = "$PPID" ]; then
   unset PI_SESSION_ID CLAUDE_CODE_SESSION_ID ANTIGRAVITY_CONVERSATION_ID COPILOT_AGENT_SESSION_ID
-  context=$(CODEX_THREAD_ID="$id" orch mode resume) || exit 0
+  export CODEX_THREAD_ID="$id"
+  context=$(orch mode resume) || context=
+  if [ "${1:-}" = --inbox ] && [ "${ORCH_INBOX_VERIFIED:-}" = 1 ]; then
+    ORCH_INBOX_PID="$fg" "${ORCH_INBOX_PYTHON:-python3}" "$integrations/detached-inbox.py" --detach "$2"
+  fi
   [ -z "$context" ] || printf '%s' "$context" | jq -Rs '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: .}}'
 fi
