@@ -9,10 +9,13 @@
   lgUntraWideMonitor = "desc:ASUSTek COMPUTER INC PG27UCDM T1LMAS019666";
   dellMonitor = "desc:Dell Inc. DELL P2419H 78NFR63";
 in {
-  imports = [
-    ../../modules/home-manager
-    ../../modules/home-manager-linux
-  ];
+  imports =
+    [
+      ../../modules/home-manager
+      ../../modules/home-manager-linux
+    ]
+    ++ inputs.nix-config-private.homeModules.features.xilink-connector;
+  zshen-private-flake.xilink-connector.enable = true;
   programs.icm.daemon.enable = true;
   myHomeManager.aiProfile = "personal";
   myHomeManager.bundles.general.enable = true;
