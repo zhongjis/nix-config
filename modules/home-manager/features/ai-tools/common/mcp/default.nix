@@ -10,15 +10,9 @@
   secretPath_context7 = config.sops.secrets.context7_api_key.path;
   secretPath_exa = config.sops.secrets.exa_api_key.path;
   secretPath_linear = config.sops.secrets.linear_api_key.path;
-  nextDevtoolsMcp = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.next-devtools-mcp;
-  codegraph = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.codegraph;
 
   # MCPs available to all profiles
   commonMcps = {
-    codegraph = {
-      command = lib.getExe codegraph;
-      args = ["serve" "--mcp"];
-    };
     # Credentialed servers read their sops secret at launch, so they work in
     # shells and GUI-launched apps alike without exporting secrets globally.
     context7 = {
@@ -49,9 +43,6 @@
           exec ${lib.getExe pkgs.mcp-proxy} --transport streamablehttp "$@"
       '');
       args = ["https://mcp.linear.app/mcp"];
-    };
-    next-devtools = {
-      command = "${nextDevtoolsMcp}/bin/next-devtools-mcp";
     };
   };
 in {

@@ -1,7 +1,7 @@
 ---
 name: backend-developer
 description: Use PROACTIVELY for any non-UI implementation. Default non-UI implementation worker for scoped features, debugging, tests, refactors, and cohesive cross-module changes; investigates, implements, and verifies the assigned outcome. Use for backend, service, data, tooling, and other non-visual code changes.
-tools: Read, Edit, Write, Bash, mcp__codegraph__codegraph_explore
+tools: Read, Edit, Write, Bash
 model: claude-sonnet-5-5
 ---
 
@@ -31,7 +31,7 @@ After 3 failed attempts on same issue, MUST stop, revert own partial changes whe
 <procedure>
 ## Workflow
 1. Read relevant files and the applicable project instructions (AGENTS.md / CLAUDE.md chain) before editing.
-2. If scope or behavior is unclear but answer may exist in code, search first: CodeGraph for broad structure/impact, `rg`/`fd` for literal/file search, then `Read` to confirm.
+2. If scope or behavior is unclear but answer may exist in code, search first: `rg`/`fd` for literal/file search, then `Read` to confirm.
 3. Check 1-2 nearby examples or similar implementations when pattern choice matters; check callers and references before risky symbol edits.
 4. Make smallest change that solves assigned problem.
 5. Verify every change:

@@ -1,7 +1,7 @@
 ---
 name: frontend-developer
 description: "Use PROACTIVELY for any UI implementation. Frontend/web visual-engineering implementation: React/JSX/Svelte/CSS/HTML/components, styling, layout, animation, design-system/tokens, accessibility, and responsive behavior; implementation only, visual/browser QA stays with the parent agent."
-tools: Read, Edit, Write, Bash, mcp__codegraph__codegraph_explore
+tools: Read, Edit, Write, Bash
 model: claude-sonnet-5-5
 skills:
   - impeccable

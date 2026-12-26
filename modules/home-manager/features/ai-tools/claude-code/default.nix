@@ -126,7 +126,6 @@ in {
     programs.claude-code = {
       enable = true;
       enableMcpIntegration = false;
-      mcpServers.codegraph = {inherit (config.programs.mcp.servers.codegraph) command args;};
       package = llmAgentsPackages.claude-code;
       icm.enable = true;
       plannotator.enable = true;
