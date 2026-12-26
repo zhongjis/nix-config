@@ -289,6 +289,27 @@ in {
       autoMemoryVariable = false;
     };
   };
+  testSharedToolUsage = let
+    guide = ../modules/home-manager/features/ai-tools/common/instructions/general/25-tool-usage.md;
+    piGuide = ../modules/home-manager/features/ai-tools/pi/instructions/25-tool-usage.md;
+    p = optInAll.programs;
+    copies = text: builtins.length (lib.splitString (builtins.readFile guide) text) - 1;
+    piCopies = text: builtins.length (lib.splitString (builtins.readFile piGuide) text) - 1;
+  in {
+    expr = {
+      agy = copies p.antigravity-cli.context.GEMINI;
+      claude = copies (builtins.readFile p.claude-code.rules."25-tool-usage");
+      codex = copies p.codex.context;
+      copilot = copies p.github-copilot-cli.context;
+      factory = copies optInAll.home.file.".factory/AGENTS.md".text;
+      omp = copies optInAll.home.file.".omp/agent/AGENTS.md".text;
+      opencode = lib.count (path: toString path == toString guide) p.opencode.settings.instructions;
+      pi = piCopies p.pi.context;
+      piWork = piCopies defaultWork.programs.pi.context;
+      piShared = copies p.pi.context + copies defaultWork.programs.pi.context;
+    };
+    expected = all 1 ["agy" "claude" "codex" "copilot" "factory" "omp" "opencode" "pi" "piWork"] // {piShared = 0;};
+  };
   # Opt-in tools activate cleanly when enabled.
   testOptInAll = {
     expr = {

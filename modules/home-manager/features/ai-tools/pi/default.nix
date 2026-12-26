@@ -9,6 +9,14 @@
 }: let
   inherit (pkgs.stdenv.hostPlatform) system;
   aiCfg = config.myHomeManager.ai-tools;
+  readInstruction = path: let
+    override = ./instructions + "/${baseNameOf path}";
+  in
+    builtins.readFile (
+      if builtins.pathExists override
+      then override
+      else path
+    );
   llmAgentsPackages = inputs.llm-agents.packages.${system};
   sopsFile = inputs.self + "/secrets/ai-tokens.yaml";
   selectedSkills = inputs.agent-skills.lib.skillsFor {
@@ -51,7 +59,7 @@ in {
       icm.enable = true;
       plannotator.enable = true;
       skills = selectedSkills;
-      context = builtins.concatStringsSep "\n\n" (map builtins.readFile (commonInstructions ++ [./instructions/shell-tools.md]));
+      context = builtins.concatStringsSep "\n\n" (map readInstruction commonInstructions);
       enableMcpIntegration = true;
       # pi-config grants read-only agents (Fu Xi, Wenchang) only this server.
       mcpServers = lib.optionalAttrs (config.programs.mcp.servers ? linear) {
