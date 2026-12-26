@@ -3,16 +3,16 @@
   lib,
 }: let
   pname = "lark-cli";
-  version = "1.0.100";
+  version = "1.0.102";
 
   srcs = {
     x86_64-linux = {
       arch = "amd64";
-      sha256 = "sha256-zXNj9zHJ5d0r7NkJg3kiz/6oqtIp1YGoTrE8aqDOaAg=";
+      sha256 = "sha256-TMHXtrnCRCHuak4WNBkoZA49AHJRtVQ3wAcOTVOz0oo=";
     };
     aarch64-linux = {
       arch = "arm64";
-      sha256 = "sha256-Fm6V/67DT4ISP1AxZIAlAymITAnnGm+SMTBH4sXD+l0=";
+      sha256 = "sha256-CaeyoNC7IrpXggPO0UuY6tu7CpK3lAgY859YUxnWTos=";
     };
   };
 
