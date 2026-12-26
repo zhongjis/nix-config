@@ -74,20 +74,22 @@ in {
           trap 'rm -rf "$tmp"' EXIT
           if [[ -f $file ]]; then
             cp "$file" "$tmp/original"
+            input="$tmp/original"
           else
-            echo '{}' > "$tmp/original"
+            input=${pkgs.writeText "empty-config.json" "{}"}
           fi
           umask 077
           ${lib.getExe pkgs.jq} -s '
             if length != 1 or (.[0] | type != "object") then error("expected one JSON object")
             elif (.[0] | has("idleTimeout")) then empty
             else .[0] + {idleTimeout: "5m"} end
-          ' "$tmp/original" > "$tmp/config" || { echo "Skipping invalid $file" >&2; exit 0; }
+          ' "$input" > "$tmp/config" || { echo "Skipping invalid $file" >&2; exit 0; }
           [[ -s $tmp/config ]] || exit 0
-          if [[ ! -e $file ]]; then
-            ln "$tmp/config" "$file"
+          if [[ ! -f $tmp/original ]]; then
+            ${pkgs.coreutils}/bin/ln -T "$tmp/config" "$file"
+          # ponytail: closing the race between comparison and rename requires coordination with other writers.
           elif [[ ! -L $file ]] && ${pkgs.diffutils}/bin/cmp -s "$file" "$tmp/original"; then
-            mv "$tmp/config" "$file"
+            ${pkgs.coreutils}/bin/mv -T "$tmp/config" "$file"
           fi
         ''}
     '';
