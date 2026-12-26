@@ -238,6 +238,8 @@ test("the resume line carries the worker's identity from its env prefix", () => 
   assert.equal(envPrefix(["claude"]), "");
   assert.equal(envPrefix(undefined), "");
   assert.equal(resumeWithEnv(["env", "ORCH_BEAD=bd-1", "pi"], "pi --session s1"), "env ORCH_BEAD=bd-1 pi --session s1");
+  assert.equal(resumeWithEnv(["env", "AGENT_BROWSER_NAMESPACE=ns1", "AGENT_BROWSER_IDLE_TIMEOUT_MS=300000", "pi"], "pi --session s1"),
+    "env AGENT_BROWSER_NAMESPACE=ns1 AGENT_BROWSER_IDLE_TIMEOUT_MS=300000 pi --session s1");
   assert.equal(resumeWithEnv(["pi"], "pi --session s1"), "pi --session s1");
 });
 

@@ -57,6 +57,30 @@ in {
       server.enable = true;
     };
 
+    home.activation.seedAgentBrowserConfig =
+      lib.hm.dag.entryAfter ["writeBoundary"]
+      /*
+      bash
+      */
+      ''
+        (
+          file="$HOME/.agent-browser/config.json"
+          if [ -L "$file" ] || { [ -e "$file" ] && ! [ -f "$file" ]; }; then
+            warnEcho "Skipping $file: not a regular file."
+          elif [ ! -e "$file" ]; then
+            run mkdir -p "$HOME/.agent-browser"
+            run install -m 600 ${pkgs.writeText "agent-browser-config.json" (builtins.toJSON {idleTimeout = "5m";})} "$file"
+          elif ! ${lib.getExe pkgs.jq} -se 'length == 1 and (.[0] | type == "object")' "$file" >/dev/null; then
+            warnEcho "Skipping $file: expected one JSON object."
+          elif ! ${lib.getExe pkgs.jq} -e 'has("idleTimeout")' "$file" >/dev/null; then
+            tmp=$(mktemp "$file.XXXXXX")
+            trap 'rm -f "$tmp"' EXIT
+            ${lib.getExe pkgs.jq} '.idleTimeout = "5m"' "$file" > "$tmp"
+            run mv "$tmp" "$file"
+          fi
+        )
+      '';
+
     home.packages =
       [
         llmAgentsPackages.qmd

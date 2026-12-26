@@ -112,7 +112,7 @@ const ORCH_EVERY = 30000;
 // news for FRESH (ms).
 const TICK = 3000, FADE = 1200, FRESH = 5000;
 // What a worker keeps when hibernated (read from its argv's `env` prefix), in the order written to its resume line.
-const ENV_KEPT = ["AGENT_BROWSER_NAMESPACE", "BEADS_ACTOR", "ORCH_BEAD", "BEADS_DIR", "BEADS_DOLT_SHARED_SERVER"];
+const ENV_KEPT = ["AGENT_BROWSER_NAMESPACE", "AGENT_BROWSER_IDLE_TIMEOUT_MS", "BEADS_ACTOR", "ORCH_BEAD", "BEADS_DIR", "BEADS_DOLT_SHARED_SERVER"];
 // Can be closed and resumed: a local agent that prints a resume line.
 const closable = (a) => Boolean(EXIT[a.app]) && !a.address.includes("/");
 // How often the resume labels are brought up to date (ms): a reboot loses at most this much of a session switch.
