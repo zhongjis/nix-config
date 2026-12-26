@@ -53,17 +53,6 @@
     next-devtools = {
       command = "${nextDevtoolsMcp}/bin/next-devtools-mcp";
     };
-    flux = {
-      command = lib.getExe pkgs.fluxcd-operator-mcp;
-      args = [
-        "serve"
-        "--read-only"
-        "--mask-secrets"
-      ];
-      env = {
-        KUBECONFIG = "/home/zshen/.kube/config";
-      };
-    };
   };
 in {
   config = lib.mkIf config.myHomeManager.ai-tools.enable {
