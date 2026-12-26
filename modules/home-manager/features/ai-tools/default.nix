@@ -57,29 +57,40 @@ in {
       server.enable = true;
     };
 
-    home.activation.seedAgentBrowserConfig =
-      lib.hm.dag.entryAfter ["writeBoundary"]
-      /*
-      bash
-      */
-      ''
-        (
-          file="$HOME/.agent-browser/config.json"
-          if [ -L "$file" ] || { [ -e "$file" ] && ! [ -f "$file" ]; }; then
-            warnEcho "Skipping $file: not a regular file."
-          elif [ ! -e "$file" ]; then
-            run mkdir -p "$HOME/.agent-browser"
-            run install -m 600 ${pkgs.writeText "agent-browser-config.json" (builtins.toJSON {idleTimeout = "5m";})} "$file"
-          elif ! ${lib.getExe pkgs.jq} -se 'length == 1 and (.[0] | type == "object")' "$file" >/dev/null; then
-            warnEcho "Skipping $file: expected one JSON object."
-          elif ! ${lib.getExe pkgs.jq} -e 'has("idleTimeout")' "$file" >/dev/null; then
-            tmp=$(mktemp "$file.XXXXXX")
-            trap 'rm -f "$tmp"' EXIT
-            ${lib.getExe pkgs.jq} '.idleTimeout = "5m"' "$file" > "$tmp"
-            run mv "$tmp" "$file"
+    home.activation.seedAgentBrowserConfig = lib.hm.dag.entryAfter ["writeBoundary"] ''
+      run ${pkgs.bash}/bin/bash -eu -c ${lib.escapeShellArg
+        /*
+        bash
+        */
+        ''
+          dir="$HOME/.agent-browser"
+          file="$dir/config.json"
+          mkdir -p "$dir"
+          if [[ -L $file || ( -e $file && ! -f $file ) ]]; then
+            echo "Skipping $file: not a regular file." >&2
+            exit 0
           fi
-        )
-      '';
+          tmp=$(mktemp -d "$dir/.seed.XXXXXX")
+          trap 'rm -rf "$tmp"' EXIT
+          if [[ -f $file ]]; then
+            cp "$file" "$tmp/original"
+          else
+            echo '{}' > "$tmp/original"
+          fi
+          umask 077
+          ${lib.getExe pkgs.jq} -s '
+            if length != 1 or (.[0] | type != "object") then error("expected one JSON object")
+            elif (.[0] | has("idleTimeout")) then empty
+            else .[0] + {idleTimeout: "5m"} end
+          ' "$tmp/original" > "$tmp/config" || { echo "Skipping invalid $file" >&2; exit 0; }
+          [[ -s $tmp/config ]] || exit 0
+          if [[ ! -e $file ]]; then
+            ln "$tmp/config" "$file"
+          elif [[ ! -L $file ]] && ${pkgs.diffutils}/bin/cmp -s "$file" "$tmp/original"; then
+            mv "$tmp/config" "$file"
+          fi
+        ''}
+    '';
 
     home.packages =
       [

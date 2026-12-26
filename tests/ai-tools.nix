@@ -127,26 +127,30 @@
 
   agents = ["antigravity-cli" "claude-code" "codex" "github-copilot-cli" "pi" "opencode" "oh-my-pi"];
 in {
-  build = pkgs.runCommand "agent-browser-config-test" {nativeBuildInputs = [pkgs.jq];} ''
-    export HOME="$TMPDIR/home"
-    run() { "$@"; }
-    warnEcho() { echo "$@" >&2; }
-    seed() {
-      ${defaultPersonal.home.activation.seedAgentBrowserConfig.data}
-    }
-    file="$HOME/.agent-browser/config.json"
-    seed
-    jq -e '. == {idleTimeout: "5m"}' "$file"
-    echo '{"headed":true}' > "$file"
-    seed
-    jq -e '. == {headed:true, idleTimeout:"5m"}' "$file"
-    for value in '{"idleTimeout":"0","headed":true}' 'not json' '[]' '{} {}'; do
-      echo "$value" > "$file"
+  build =
+    pkgs.runCommand "agent-browser-config-test" {nativeBuildInputs = [pkgs.jq];}
+    /*
+    bash
+    */
+    ''
+      export HOME="$TMPDIR/home"
+      run() { "$@"; }
+      seed() {
+        ${defaultPersonal.home.activation.seedAgentBrowserConfig.data}
+      }
+      file="$HOME/.agent-browser/config.json"
       seed
-      test "$(cat "$file")" = "$value"
-    done
-    touch "$out"
-  '';
+      jq -e '. == {idleTimeout: "5m"}' "$file"
+      echo '{"headed":true}' > "$file"
+      seed
+      jq -e '. == {headed:true, idleTimeout:"5m"}' "$file"
+      for value in '{"idleTimeout":"0","headed":true}' 'not json' '[]' '{} {}'; do
+        echo "$value" > "$file"
+        seed
+        test "$(cat "$file")" = "$value"
+      done
+      touch "$out"
+    '';
 
   # Master switch off: nothing leaks and aiProfile need not be set.
   testDisabledPrograms = {
