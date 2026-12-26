@@ -9,7 +9,7 @@ Global agent instructions are generated from markdown sources here. Each harness
 | `common/instructions/general/*.md` | every harness, every profile |
 | `common/instructions/work/*.md` | every harness, `aiProfile = "work"` |
 | `common/instructions/personal/*.md` | every harness, `aiProfile = "personal"` |
-| `pi/instructions/*.md` | Pi only |
+| `pi/instructions/*.md` | Pi replaces each selected common instruction with the same filename in place. Unmatched Pi files are ignored. |
 | `opencode/instructions/*.md` | OpenCode only |
 | `claude-code/rules/*.md` | Claude Code only |
 
