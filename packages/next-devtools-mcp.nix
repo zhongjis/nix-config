@@ -3,14 +3,14 @@
   lib,
 }: let
   pname = "next-devtools-mcp";
-  version = "0.4.0";
+  version = "0.4.2";
   pnpm = pkgs.pnpm_12;
 
   src = pkgs.fetchFromGitHub {
     owner = "vercel";
     repo = "next-devtools-mcp";
     rev = "v${version}";
-    hash = "sha256-jLT5UL+OKirZp92TyZJyX6iJ6vB779PnyKdrxWwyQVU=";
+    hash = "sha256-JcuZw1IFFJdhNN+28ELXdVZpDWaTIbLKt1lKwhvfbNw=";
   };
 in
   pkgs.stdenv.mkDerivation {
@@ -19,7 +19,7 @@ in
     pnpmDeps = pkgs.fetchPnpmDeps {
       inherit pname version src pnpm;
       fetcherVersion = 5;
-      hash = "sha256-mEBQbcnrEt7T3Q4CZmzyZxudT6KRP/uuOcZGMQc4Ahs=";
+      hash = "sha256-btWpRzl3B6MeSsOBrdQ7CjGwwU3knNDnyUCXpQLRi+M=";
     };
 
     nativeBuildInputs = [
