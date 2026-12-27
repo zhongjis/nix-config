@@ -1423,11 +1423,11 @@
         "xiangxi": "xiangxi"
       },
       "locked": {
-        "lastModified": 1798361659,
-        "narHash": "sha256-ZsrOPv/RkSKtYYLcjdCGf60cJl8tZ8ges/fpCG8CkgA=",
+        "lastModified": 1798371655,
+        "narHash": "sha256-Y80Zyu05L5A0MDFO71YrydIreSQIVUMkuLJP3L9w5h4=",
         "ref": "refs/heads/main",
-        "rev": "35da479a88bdce02153763052adbadefb3d475ff",
-        "revCount": 78,
+        "rev": "b8a5f76d46dbdafc3db61fc182c1840ae36a3899",
+        "revCount": 79,
         "type": "git",
         "url": "ssh://git@github.com/zhongjis/nix-config-private.git"
       },
@@ -2412,11 +2412,11 @@
         "systems": "systems_5"
       },
       "locked": {
-        "lastModified": 1798359699,
-        "narHash": "sha256-CZkNv6hOSVdPr8HOWSpZCw8h8/ZAh+rQLLCG8pCBwTU=",
+        "lastModified": 1798371091,
+        "narHash": "sha256-D7Q6w1c23v+VPfaRgOKXuiZoDb9/JWcLyiugHX52q+0=",
         "ref": "refs/heads/main",
-        "rev": "0e06282d464102f16e4c21a3f4216a64f4d3c1b5",
-        "revCount": 1248,
+        "rev": "cbd03a4e1ad35186aa1bbd0d46f9fcd90470d2d1",
+        "revCount": 1257,
         "type": "git",
         "url": "ssh://git@github.com/a2anteater/xiangxi"
       },
