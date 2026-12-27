@@ -30,9 +30,26 @@ export function parentOf(all, child) {
   return owner?.startsWith("conv-") ? hostOf(all, owner) ?? owner : child.parent;
 }
 
+// Live sub-agents by parent, worked out once per terminals() list: a render asks about every agent it draws. Each
+// terminals() call gives a new list, so one already looked at never changes.
+const families = new WeakMap();
+function childrenIn(all) {
+  let family = families.get(all);
+  if (!family) {
+    families.set(all, family = new Map());
+    for (const k of all) {
+      if (k.state !== "live") continue;
+      const parent = parentOf(all, k);
+      if (family.has(parent)) family.get(parent).push(k);
+      else family.set(parent, [k]);
+    }
+  }
+  return family;
+}
+
 // Live sub-agents of `addr`, all the way down.
 export function descendants(all, addr) {
-  return all.filter((k) => parentOf(all, k) === addr && k.state === "live").flatMap((k) => [k, ...descendants(all, k.address)]);
+  return (childrenIn(all).get(addr) ?? []).flatMap((k) => [k, ...descendants(all, k.address)]);
 }
 
 // Its own word with what's under it: needing the person first, then busy or waiting on sub-agents it will hear

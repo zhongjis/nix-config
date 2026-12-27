@@ -6,10 +6,11 @@ import { spaces, panes } from "herdr";
 
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
 
-// Snapshot once per render; the returned function takes an agent or a pane (status set = an agent).
-export function namer() {
-  const tabs = new Map(spaces().flatMap((s) => s.tabs.map((c) => [c.id, c])));
-  const paneName = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p.name]));
+// Snapshot once per render; the returned function takes an agent or a pane (status set = an agent). `sp`, `ps`:
+// spaces() and panes() where the caller has read them (each read copies the whole list).
+export function namer(sp = spaces(), ps = panes()) {
+  const tabs = new Map(sp.flatMap((s) => s.tabs.map((c) => [c.id, c])));
+  const paneName = new Map(ps.filter((p) => p.terminal).map((p) => [p.terminal, p.name]));
   return (x) => {
     const address = x.address ?? x.terminal;
     // A pane's name (pane.rename) wins: a person's always, Pi's "[w] …" only while Pi runs, so one a killed Pi left

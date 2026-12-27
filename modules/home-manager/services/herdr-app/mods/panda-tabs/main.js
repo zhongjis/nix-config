@@ -135,18 +135,18 @@ export default class Tabs extends View {
 
   render(cx) {
     const t = theme();
-    const space = spaces().find(p => p.active);
+    const sp = spaces(), ps = panes(), space = sp.find(p => p.active);
     const shown = space?.tabs ?? [];
     const stop = (_e, cx) => cx.stop_propagation();
     // A tab nobody named is called after its agent as the rail and the Agents panel call it (name.js).
-    const nameOf = namer(), agentIn = new Map();
+    const nameOf = namer(sp, ps), agentIn = new Map();
     for (const a of agents()) if (!agentIn.has(a.tab)) agentIn.set(a.tab, a);
     const button = (id, label, tip, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
       .role("button").accessibility_label(tip).tooltip(tip).on_mouse_down("left", stop).on_click(action).child(label);
     // A drag shows where the tab lands: dimmed where it was, an accent bar on the side of the tab it takes the place of.
     const drop = (on, cx) => { if (this.over !== on) { this.over = on; cx.notify(); } };
     const item = (c, i) => {
-      const program = panes().find(p => p.tab === c.id && p.program?.agent)?.program ?? panes().find(p => p.tab === c.id)?.program;
+      const program = ps.find(p => p.tab === c.id && p.program?.agent)?.program ?? ps.find(p => p.tab === c.id)?.program;
       const agent = agentIn.get(c.id);
       // An unnamed tab's name is its position ("3"): with an agent in it, the agent's name says more.
       const name = !c.named && agent ? nameOf(agent) : c.name;

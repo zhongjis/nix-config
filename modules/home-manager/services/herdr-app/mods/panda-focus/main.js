@@ -43,7 +43,7 @@ import { firstFolder } from "./terminal.js";
 import { agentWord, ago, took } from "./words.js";
 import { buildTasks, summary } from "./tasks.js";
 import { Clock } from "./clock.js";
-import { beadsDir, loadSummaries, statusMs } from "./bd.js";
+import { beadsDir, fleetMark, loadSummaries, statusMs } from "./bd.js";
 
 const BUSY = new Set(["working", "blocked"]);
 // A theme color at some opacity (#rgb or #rrggbb); any other color gives `solid` instead.
@@ -119,6 +119,8 @@ const closable = (a) => Boolean(EXIT[a.app]) && !a.address.includes("/");
 const REMEMBER = 15000;
 // How long a typed resume line gets to bring its agent up before it counts as failed (ms).
 const RESUMING = 90000;
+// How often the sidebar looks whether a time it shows has moved on (ms).
+const AGES = 5000;
 // How long after the mod starts it looks for recovered shells more often (ms).
 const STARTUP = 60000;
 // A shell at its prompt, by the foreground process's name (a login shell's starts with "-").
@@ -250,7 +252,6 @@ export default class Focus extends View {
       cx.notify();
     });
     this.search.on("submit", (_e, cx) => this.submitSearch?.(cx));
-    this.foreground = new Map();
     this.exits = new Map();
     // Each agent's last state, when we saw it set going or come back (ms; 0: before we were watching), the turns
     // it had ended then, and for one that just stopped, when its run started.
@@ -265,6 +266,8 @@ export default class Focus extends View {
     // Agents being exited by retire() right now: only these read "closing".
     this.closing = new Set();
     this.hovered = null;
+    // When the first of the drawn times reads differently (ms).
+    this.agesAt = Infinity;
     // Takes the keyboard while a row is lifted, so Esc can put it back.
     this.keys = cx.focus_handle();
     // When each card's agent last changed, as the core says it on first sight (terminals() status_ms is stale).
@@ -280,10 +283,14 @@ export default class Focus extends View {
     // "Working 9s" counts by the second only while such a card shows under a minute, the window in front; past
     // that it reads in minutes, and the minute tick below moves it on.
     cx.timer.every(1000, (cx) => { if (this.ticking && window()?.active) cx.notify(); });
-    // The cards' times (5m, 2h) move on by the minute, as T3's do.
+    // The cards' times (5m, 2h) move on by the minute, as T3's do: redrawn once one has moved on (render sets
+    // `agesAt`), and every minute whatever shows, for snoozes.
+    cx.timer.every(AGES, (cx) => { if (Date.now() >= this.agesAt && window()?.visible) cx.notify(); });
     cx.timer.every(60000, (cx) => cx.notify());
     // One hibernate per idle spell (`hibernate:${address}:${status_ms}`), so a failure doesn't repeat.
     this.tried = new Set();
+    // Idle workers already asked about: address -> { status, turn, until } (see sessions).
+    this.resting = new Map();
     // Reboots: label agents and resume recovered shells, now and every REMEMBER.
     cx.spawn(async (cx) => this.sessions(cx));
     cx.timer.every(REMEMBER, (cx) => this.sessions(cx));
@@ -297,8 +304,6 @@ export default class Focus extends View {
       localStorage.setItem("pins-moved", "true");
     }
     cx.timer.every(2000, () => this.movePins());
-    cx.spawn(async (cx) => this.scanCleanup(cx));
-    cx.timer.every(5000, (cx) => this.scanCleanup(cx));
     // Orchestrators' task summaries: soon after start, then every ORCH_EVERY while the window shows.
     cx.timer.every(ORCH_EVERY, (cx) => this.summarize(cx));
     cx.timer.after(2000, (cx) => this.summarize(cx));
@@ -336,7 +341,15 @@ export default class Focus extends View {
         this.dir ??= await beadsDir();
         const hosts = terminals();
         const owners = [...this.orchs].map(address => ownerOf(hosts, address));
-        const sessions = await loadSummaries(owners, this.dir);
+        // The beads are read again only when the database or the orchestrators changed; the summaries are always built
+        // anew, since they also follow the terminals. No mark (an older bd), or an owner missing after a failed read:
+        // always read.
+        const mark = await fleetMark(this.dir), key = mark && JSON.stringify([mark, [...owners].sort()]);
+        if (!key || this.beads?.key !== key) {
+          const read = await loadSummaries(owners, this.dir);
+          this.beads = { key: owners.every((o) => read.has(o)) ? key : null, read };
+        }
+        const sessions = this.beads.read;
         const found = new Map();
         const current = terminals();
         for (const [owner, value] of sessions) {
@@ -347,10 +360,10 @@ export default class Focus extends View {
         const next = summaries(found, { terms: terminals(), listed, hibernated: shared(HIBERNATED) ?? [], now: Date.now() });
         if (!sameSummaries(next, shared(ORCH))) setShared(ORCH, next);
       } catch {
+        this.beads = null;
         if (Object.keys(shared(ORCH) ?? {}).length) setShared(ORCH, {});
       } finally {
         this.summing = false;
-        cx.notify();
       }
     });
   }
@@ -566,8 +579,9 @@ export default class Focus extends View {
     this.pinsToMove = [];
   }
 
-  // Only agents and terminals with a resume line are asked about (`hc get` each): a plain shell or tool has nothing to
-  // label or resume.
+  // Only agents and terminals with a resume line are looked at: a plain shell or tool has nothing to label or resume.
+  // terminals() is live for everything but status_ms, so the core is asked (`hc get`, a process each) only about a
+  // terminal this pass is about to act on.
   sessions(cx) {
     if (this.syncing) return;
     this.syncing = true;
@@ -576,13 +590,20 @@ export default class Focus extends View {
         for (const t of terminals()) {
           if (t.state !== "live" || t.address.includes("/")) continue;
           if (!t.program?.agent && !t.status && !t.report && !t.labels?.resume) continue;
+          const seen = { ...t, status: t.report }, prompt = SHELL.test(t.foreground?.name ?? "");
+          const idle = !prompt && this.canSleep(seen) && !this.rests(t);
+          const act = prompt ? t.labels?.resume && !t.labels.hibernated
+            : EXIT[seen.status?.app] && (idle || this.unlabelled(seen, await this.lineFor(seen)));
+          if (!act) continue;
           const k = await this.inspect(t.address);
           if (!k || k.state !== "live") continue;
-          const prompt = SHELL.test(k.foreground?.name ?? "");
-          if (!prompt && EXIT[k.status?.app]) {
+          if (SHELL.test(k.foreground?.name ?? "")) {
+            if (k.labels?.resume && !k.labels.hibernated) await this.restore(k);
+          } else if (EXIT[k.status?.app]) {
             await this.remember(k);
             if (this.sleepy(k)) await this.hibernate(k, t);
-          } else if (prompt && k.labels?.resume && !k.labels?.hibernated) await this.restore(k);
+            else if (idle && k.status_ms > 0) this.resting.set(t.address, { status: t.status, turn: t.turn, until: k.status_ms + HIBERNATE });
+          }
         }
         // A hibernated worker revived (a new terminal) or removed (reaped) drops its row.
         const kept = [];
@@ -591,7 +612,6 @@ export default class Focus extends View {
         if (kept.length !== rows.length) setShared(HIBERNATED, rows.filter((r) => kept.includes(r.address)));
       } finally {
         this.syncing = false;
-        cx.notify();
       }
     });
   }
@@ -600,9 +620,20 @@ export default class Focus extends View {
   // focus doesn't hold it back as it does a settled agent. Never Codex, even labelled: the orchestration skill can't
   // resume a Codex session, so its worker would be lost.
   sleepy(k) {
-    return Boolean(k.parent) && k.labels?.hibernate === "ok" && !k.labels?.hibernated && k.status?.app !== "codex"
-      && ["idle", "done"].includes(k.status?.state)
+    return this.canSleep(k)
       && k.status_ms > 0 && Date.now() - k.status_ms >= HIBERNATE && !this.tried.has(`hibernate:${k.address}:${k.status_ms}`);
+  }
+
+  // sleepy() without the time.
+  canSleep(k) {
+    return Boolean(k.parent) && k.labels?.hibernate === "ok" && !k.labels?.hibernated && k.status?.app !== "codex"
+      && ["idle", "done"].includes(k.status?.state);
+  }
+
+  // Known to be idle for less than HIBERNATE, with no change since the core said so.
+  rests(t) {
+    const r = this.resting.get(t.address);
+    return Boolean(r) && r.status === t.status && r.turn === t.turn && Date.now() < r.until;
   }
 
   // Exits it as retire() does and keeps its resume line on the finished terminal. Labelled first, so neither
@@ -662,8 +693,23 @@ export default class Focus extends View {
   // itself (integrations/pi.ts); one started without it (outside the shim) is read from its own `--session <id>`.
   // Codex labels itself too (integrations/codex.sh); one started without it is read from its own `resume <id>`.
   async remember(k) {
-    const labels = k.labels ?? {};
-    let line = labels.resume;
+    const labels = k.labels ?? {}, line = await this.lineFor(k);
+    if (!this.unlabelled(k, line)) return;
+    if (!k.keep) await hc(["keep", k.address]).catch(() => null);
+    const set = [];
+    if (line !== labels.resume) set.push(`resume=${line}`);
+    if (String(k.pid) !== labels["resume.pid"]) set.push(`resume.pid=${k.pid}`);
+    if (set.length) await hc(["label", k.address, ...set]).catch(() => null);
+  }
+
+  // Not kept yet, or its labels don't say `line` and its pid.
+  unlabelled(k, line) {
+    return Boolean(line) && (!k.keep || line !== k.labels?.resume || String(k.pid) !== k.labels?.["resume.pid"]);
+  }
+
+  // The line that resumes the agent running in `k`, or undefined.
+  async lineFor(k) {
+    let line = k.labels?.resume;
     if (k.status.app === "claude-code") {
       const text = await readTextFile(`${home()}/.claude/sessions/${k.foreground?.pid}.json`).catch(() => null);
       let id = null;
@@ -678,12 +724,7 @@ export default class Focus extends View {
       if (id && k.status.app === "codex") line = `codex --no-daemon resume ${id}`;
       else if (id) line = `pi --session ${id}`;
     }
-    if (!line) return;
-    if (!k.keep) await hc(["keep", k.address]).catch(() => null);
-    const set = [];
-    if (line !== labels.resume) set.push(`resume=${line}`);
-    if (String(k.pid) !== labels["resume.pid"]) set.push(`resume.pid=${k.pid}`);
-    if (set.length) await hc(["label", k.address, ...set]).catch(() => null);
+    return line;
   }
 
   // A labelled terminal whose shell is at its prompt: the same pid means the agent was quit (forget it); a new
@@ -757,22 +798,6 @@ export default class Focus extends View {
         .child(div().flex_none().text_size(12).text_color(t.muted).child(wakes(p.until, now)))));
   }
 
-  // Foreground is authoritative from the core, not a pane title or a stale launch argv.
-  async scanCleanup(cx) {
-    if (this.scanning || !window()?.visible) return;
-    this.scanning = true;
-    try {
-      const attached = new Set(panes().map((p) => p.terminal));
-      const listed = new Set(agents().map((a) => a.address));
-      const candidates = terminals().filter((k) => attached.has(k.address) && !listed.has(k.address)
-        && k.state === "live" && !k.status && !k.program?.agent);
-      this.foreground = new Map(await Promise.all(candidates.map(async (k) => [k.address, await this.inspect(k.address)])));
-    } finally {
-      this.scanning = false;
-      cx.notify();
-    }
-  }
-
   menuButton(t, id, label, action) {
     return h_flex().id(id).h(30).px(8).gap(8).items_center().rounded(5).flex_none()
       .cursor_pointer().role("button").accessibility_label(label).text_color(t.foreground)
@@ -839,7 +864,18 @@ export default class Focus extends View {
     if (props()?.cardMenu) return this.cardMenu(t, props().cardMenu);
     if (props()?.cleanup) return this.cleanupMenu(t, props().cleanup);
     const every = agents(), all = terminals(), ps = panes(), sp = spaces();
-    const title = namer();
+    const title = namer(sp, ps);
+    // ago() and took() up to now, for every time drawn: `agesAt` notes when the first of them reads differently (a
+    // running time under a minute has its own second tick).
+    this.agesAt = Infinity;
+    const drawn = (say, ms, minutes) => {
+      const age = Math.max(0, now - ms), step = age < minutes ? 60000 : 3600000;
+      if (Number.isFinite(age)) this.agesAt = Math.min(this.agesAt, now + step - (age % step));
+      return say(ms, now);
+    };
+    // The minutes drop out of ago() after an hour, out of took() after a day.
+    const agoNow = (ms) => drawn(ago, ms, 3600000), tookNow = (ms) => drawn(took, ms, 86400000);
+    const root = layout();
     const query = this.search.value().trim().toLowerCase();
     const searching = Boolean(query) || this.searchFocused;
     const matches = (name) => name.toLowerCase().includes(query);
@@ -974,7 +1010,7 @@ export default class Focus extends View {
     this.sections = sectionNow;
     // agent.next goes as the list reads. Only while this list shows: the agents list (t3-agents) sets its own.
     const find = (n) => n?.id === "sidebar-lists" ? n : (n?.children ?? []).map(find).find(Boolean);
-    if (find(layout())?.active !== "lists") setAgentOrder([...pinned, ...out, ...work, ...nap, ...put].map((a) => a.address));
+    if (find(root)?.active !== "lists") setAgentOrder([...pinned, ...out, ...work, ...nap, ...put].map((a) => a.address));
 
     // The ticker: a sub-agent's status flip or fresh `orch.in` label is news for the cards above it, shown for TICK. One
     // timer per tick wakes the render that fades it; the render after FADE drops it.
@@ -1076,17 +1112,18 @@ export default class Focus extends View {
     const spaceNow = sp.find((s) => s.active), tabNow = spaceNow?.tabs.find((c) => c.active)?.id;
     const current = focused();
     const doomed = put.filter((a) => a.pane && !a.focused && (!tabNow || a.tab !== tabNow) && !busy(a));
+    // Foreground is authoritative from the core, not a pane title or a stale launch argv.
     const leftover = [], shells = [], programs = [];
     for (const p of ps) {
-      const k = term.get(p.terminal), info = this.foreground.get(p.terminal), front = info?.foreground;
+      const k = term.get(p.terminal), front = k?.foreground;
       if (k?.state !== "live" || k.status || k.program?.agent || listed.has(k.address) || this.closing.has(k.address)) continue;
       const item = { key: k.address, pane: p.pane, title: title(p), foreground: front && { pid: front.pid, name: front.name } };
       const inView = p.pane === current?.pane || k.address === current?.terminal;
       if (k.labels?.settled && !k.address.includes("/") && !inView && (!tabNow || p.tab !== tabNow) && (!front || SHELL.test(front.name))) leftover.push(item);
-      else if (info?.state === "live" && !info.status && front?.name) {
+      else if (front?.name) {
         if (SHELL.test(front.name)) {
           if (!inView && !k.labels?.resume) shells.push(item);
-        } else if (!info.agent && !["claude", "pi", "codex", "copilot"].includes(front.name)) {
+        } else if (!k.agent && !["claude", "pi", "codex", "copilot"].includes(front.name)) {
           programs.push({ ...item, title: `${item.title} · ${front.name}` });
         }
       }
@@ -1193,9 +1230,9 @@ export default class Focus extends View {
       };
       // Its name, space and state with how long, as the card's corner says it.
       const said = (a) => {
-        const st = state(a), age = since(a) > 0 ? ago(since(a), now) : "", s = started(a);
+        const st = state(a), age = since(a) > 0 ? agoNow(since(a)) : "", s = started(a);
         const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
-        const word = running(a) ? `${agentWord("working")} ${s > 0 && s < Infinity ? took(s, now) : ""}`
+        const word = running(a) ? `${agentWord("working")} ${s > 0 && s < Infinity ? tookNow(s) : ""}`
           : `${agentWord(st === "blocked" || st === "done" ? st : "idle")} ${age}`;
         return [title(a), machine ? `${a.space_name} · ${machine}` : a.space_name, word.trim()].filter(Boolean).join(" · ");
       };
@@ -1394,7 +1431,8 @@ export default class Focus extends View {
       return xs.some((a) => a.address === this.sweep.origin);
     };
 
-    const compact = (sidebar(layout())?.size?.px ?? 268) < 250;
+    const compact = (sidebar(root)?.size?.px ?? 268) < 250;
+    const asleep = shared(HIBERNATED) ?? [], mono = settings().font_family ?? "JetBrains Mono";
     // `ghost`: the copy that follows the pointer, drawn without handlers or ids the list already uses.
     const card = (a, ghost) => {
       const st = state(a), on = a.focused;
@@ -1404,7 +1442,7 @@ export default class Focus extends View {
       // Stuck sub-agents leave the parent at work (tree.js), so the chip says so: one without a pane has no card.
       const stuck = kids.get(a.address).filter((s) => s === "blocked").length;
       // Live sub-agents, finished ones too: with none working, the line still opens the list.
-      const live = kids.get(a.address).length + (shared(HIBERNATED) ?? []).filter((r) => r.parent === a.address).length;
+      const live = kids.get(a.address).length + asleep.filter((r) => r.parent === a.address).length;
       const pic = icon(a.program, 16, t.muted);
       // Hovered, the corner offers Settle, but only for what's finished: a working or stuck tree stays in sight.
       const offer = !dragging && !this.sweep?.moved && this.hovered === a.address && !busy(a) && !pins.includes(a.address);
@@ -1429,7 +1467,7 @@ export default class Focus extends View {
       // time a separate monospace child, so spacing and width don't hang on the interface font.
       const pill = (color, mark, label, time) => h_flex().id(`state-${a.address}`).h(20).gap(4).flex_none().items_center().font_medium().text_color(color)
         .child(mark).child(div().child(label))
-        .when(Boolean(time), (el) => el.child(div().font_family(settings().font_family ?? "JetBrains Mono").child(time)));
+        .when(Boolean(time), (el) => el.child(div().font_family(mono).child(time)));
       // Lifted, or marked by a sweep, the corner says what letting go will do instead.
       const corner = ghost ? (verb ? badge(verb) : div())
         : swept(a) ? badge("settle")
@@ -1452,14 +1490,14 @@ export default class Focus extends View {
           .child("Settle")
         : running(a)
           ? pill(t.working, svg("mods/panda-focus/ring-working.svg").size(16).flex_none().text_color(t.working),
-            agentWord("working"), started(a) > 0 && started(a) < Infinity ? took(started(a), now) : null)
+            agentWord("working"), started(a) > 0 && started(a) < Infinity ? tookNow(started(a)) : null)
             // Waiting on sub-agents with a reply not yet seen: a dot, so the reply isn't lost while it stays here.
             .when(a.status === "done", (el) => el.child(div().id(`reply-${a.address}`).size(6).flex_none().rounded_full().bg(t.done).tooltip("Reply not yet seen")))
           : st === "blocked"
             ? pill(t.blocked, div().size(14).flex_none().rounded(4).bg(tint(t.blocked, 0.15, t.hover)).text_size(12).font_bold().flex().items_center().justify_center().child("!"), agentWord("blocked"))
             : st === "done"
               ? pill(t.done, svg("mods/workspace-chrome/circle-check.svg").size(16).flex_none().text_color(t.done), agentWord("done"))
-              : div().id(`state-${a.address}`).flex_none().child(since(a) > 0 ? ago(since(a), now) : "");
+              : div().id(`state-${a.address}`).flex_none().child(since(a) > 0 ? agoNow(since(a)) : "");
       // An orchestrator's tasks, as its workers chip says them: red when one waits on the person (summary text), or a worker is
       // stuck; else the workers going. Without a summary yet, the workers alone.
       const sum = sumOf(a), wait = (sum?.you ?? 0) > 0;
@@ -1555,7 +1593,7 @@ export default class Focus extends View {
           // No settle time (its label is on its way back from the core): no time on it. "closing" only while
           // retire() runs: a failed or never-started exit reads its settle time.
           : over ? undo : div().flex_none().text_size(12).text_color(t.muted).child(!settledAt(a) ? "" : this.closing.has(a.address)
-            ? "closing" : ago(settledAt(a)[0], now)));
+            ? "closing" : agoNow(settledAt(a)[0])));
     };
 
     // A snoozed row: the slim row's look with when it wakes; a click looks at it (it stays snoozed), hovered its
@@ -1599,7 +1637,7 @@ export default class Focus extends View {
             .on_click((_e, cx) => { cx.stop_propagation(); this.hovered = null; this.clearUndo(); this.forget(r); cx.notify(); })
             .child(svg("mods/workspace-chrome/x.svg").size(14).flex_none().text_color(lit(id, t.muted)))
           : h_flex().flex_none().gap(4).items_center().text_size(12).text_color(t.muted)
-            .child(svg("mods/panda-focus/moon.svg").size(12).flex_none().text_color(t.dim)).child(ago(r.at, now)));
+            .child(svg("mods/panda-focus/moon.svg").size(12).flex_none().text_color(t.dim)).child(agoNow(r.at)));
     };
 
     // A shelf's header, folding it: label, then count and chevron at the far edge.

@@ -52,11 +52,11 @@ function fixture(props = {}, shared = {}) {
     } },
     spaces: () => [{ id: "s1", tabs: [] }],
     localStorage: { getItem: (k) => f.data.get(k) ?? null, setItem: (k, v) => f.data.set(k, v) },
-    agents: () => f.rows, terminals: () => f.terms, panes: () => f.panes, window: () => f.win,
+    agents: () => f.rows, terminals: () => [...f.terms], panes: () => f.panes, window: () => f.win,
     focused: () => f.focus ?? null, theme: () => ({}), settings: () => ({}), props: () => props, layout: () => ({}),
     shared: (k) => f.shared[k] ?? null, setShared: (k, v) => { f.shared[k] = v; }, setAgentOrder() {}, run: (...a) => f.calls.push(a), notify: (n) => f.notes.push(n),
     openOverlay: (o) => f.overlays.push(o), closeOverlay() {},
-    beadsDir: async () => "/beads", loadSummaries: async (orchs, dir) => { f.asked = [orchs, dir]; if (f.failRead) throw new Error("locked"); return f.sessions ?? new Map(); },
+    beadsDir: async () => "/beads", fleetMark: async () => f.mark ?? null, loadSummaries: async (orchs, dir) => { f.asked = [orchs, dir]; if (f.failRead) throw new Error("locked"); return f.sessions ?? new Map(); },
     statusMs: async (a) => f.liveMs?.[a] ?? null, home: () => "/h", appHome: () => "/a",
     exec: async (command) => ({ code: command === "test" && f.hasFolder ? 0 : 1 }), readTextFile: async () => null, writeTextFile: async () => {},
     nextCommand: () => new Promise((resolve) => { f.deliverCommand = resolve; }),
@@ -558,12 +558,14 @@ test("cleanup keeps the shelf visible for eligible shells and programs, and only
   f.get = {};
   f.env.spaces = () => [{ id: "s1", tabs: [{ id: "tab", panes: 5 }] }];
   for (const [address, foreground, status] of [["idle", "-zsh"], ["here", "fish"], ["server", "node"], ["agent", "pi", "idle"], ["hidden"]]) {
-    f.terms.push({ address, state: "live", labels: {}, status });
+    const front = foreground && { name: foreground, pid: f.terms.length };
+    f.terms.push({ address, state: "live", labels: {}, status, foreground: front });
     f.panes.push({ pane: `p-${address}`, terminal: address, tab: "tab" });
-    f.get[address] = { state: "live", status, foreground: foreground && { name: foreground, pid: f.terms.length } };
+    f.get[address] = { state: "live", status, foreground: front };
   }
   f.focus = { pane: "p-here" };
-  await f.mod.scanCleanup(f.cx); f.render();
+  f.render();
+  assert.deepEqual(f.hc, [], "the terminal list says what runs in front");
   assert.ok(texts(find(f.tree, "settled-cleanup")).includes("Clean up 2 ⌄"));
   await f.command("cleanup");
   let menu = f.popup(); menu.click(menu.tree, "cleanup-programs"); menu.render();
@@ -583,4 +585,46 @@ test("cleanup keeps the shelf visible for eligible shells and programs, and only
 test("the snooze menu closes through an imported closeOverlay", () => {
   const src = fs.readFileSync(path.join(dir, "main.js"), "utf8");
   assert.match(src, /^import \{[^}]*\bcloseOverlay\b[^}]*\} from "herdr";/m);
+});
+
+test("a pass over the terminals asks the core only about those it acts on", async () => {
+  const f = fixture(), pass = async () => { f.hc.length = 0; f.mod.sessions(f.cx); await f.drain(); return f.hc.map((x) => [...x]); };
+  const worker = { address: "W", state: "live", name: "w", parent: "O", pid: 7, keep: true, turn: 1, status: "idle",
+    report: { app: "pi", state: "idle" }, foreground: { name: "pi" }, labels: { resume: "pi --session s1", "resume.pid": "7", hibernate: "ok" } };
+  const { hibernate: _, ...plain } = worker.labels;
+  f.terms.push({ ...worker, address: "A", parent: null, labels: plain }, { address: "S", state: "live", status: null, foreground: { name: "zsh" }, labels: {} }, worker);
+  f.get = { W: { ...worker, status: worker.report, status_ms: 900 } };
+  assert.deepEqual(await pass(), [["get", "W", "--json"]], "only the worker that may sleep: its idle time isn't in the list");
+  assert.deepEqual(await pass(), [], "and only once while it can't be due yet");
+  f.now = 900 + 5 * 60000;
+  f.afterKeys = "pi --session s1";
+  assert.ok((await pass()).some(([c, a, k]) => c === "keys" && a === "W" && k === "ctrl+d"), "due: it is hibernated");
+  // A new pid in a shell with a resume line: a recovered terminal, resumed.
+  f.terms.length = 0;
+  f.terms.push({ address: "R", state: "live", pid: 9, status: null, foreground: { name: "-zsh" }, labels: { resume: "pi --session s2", "resume.pid": "8" } });
+  f.get = { R: { ...f.terms[0] } };
+  assert.ok((await pass()).some(([c, a, l]) => c === "send" && a === "R" && l === "pi --session s2"));
+});
+
+test("orchestrators' beads are read again only when the database or the orchestrators changed", async () => {
+  const f = fixture(); orchestrator(f); f.sessions = new Map([["O", { session: session(), extra: 0 }]]);
+  f.render();
+  const reads = async () => { f.asked = undefined; f.mod.summarize(f.cx); await f.drain(); return Boolean(f.asked); };
+  f.mark = "m1";
+  assert.equal(await reads(), true);
+  assert.equal(await reads(), false, "same mark");
+  assert.equal(f.shared["orch.summary"].O.text, "your turn on ABC-12 · 1/2 done");
+  f.mark = "m2"; f.sessions = new Map();
+  assert.equal(await reads(), true, "the database changed");
+  assert.equal(await reads(), true, "an orchestrator whose read failed is asked again");
+  f.mark = null;
+  assert.equal(await reads(), true); assert.equal(await reads(), true, "no mark: always read");
+});
+
+test("the cards' times are due again when the first of them reads differently", () => {
+  const f = fixture(); f.add("A"); f.mod.changed.A = { s: "idle", at: 1000, turn: 0 };
+  f.render(1000 + 90000);
+  assert.equal(f.mod.agesAt, 1000 + 120000, "1m until 2m");
+  f.render(1000 + 90 * 60000);
+  assert.equal(f.mod.agesAt, 1000 + 120 * 60000, "1h until 2h");
 });
