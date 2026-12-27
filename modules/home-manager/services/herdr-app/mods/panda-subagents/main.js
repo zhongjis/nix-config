@@ -185,7 +185,7 @@ export default class SubAgents extends View {
         .when(Boolean(pic), (el) => el.child(pic));
     };
     // The keys, under the rows: a cap per key, p's lit while the picked row has a PR to open.
-    const cap = (key, lit) => div().px(4).rounded(3).text_size(11).bg(lit ? t.accent : t.raised).text_color(lit ? t.background : t.muted).child(key);
+    const cap = (key, lit) => div().px(4).rounded(3).text_size(11).bg(lit ? t.accent : t.raised).text_color(lit ? t.accent_foreground : t.muted).child(key);
     const hint = (keys, label, lit = false) => h_flex().flex_none().gap(3).items_center().text_color(lit ? t.foreground : t.muted)
       .children(keys.map((x) => cap(x, lit))).child(label);
     const footer = h_flex().flex_none().h(FOOT - 2).mt(2).pt(3).px(8).gap(10).items_center().border_t(1).border_color(t.border).text_size(12)

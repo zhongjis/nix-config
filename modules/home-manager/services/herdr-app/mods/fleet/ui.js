@@ -20,6 +20,8 @@ export const isColor = (c) => typeof c === "string" && c.startsWith("#");
 export function palette() {
   const out = {};
   for (const [k, v] of Object.entries(theme())) if (isColor(v)) out[k] = v;
+  // Keep floating cards opaque over the timeline. The layout owns the translucent panel underneath.
+  out.background = out.surface;
   return out;
 }
 

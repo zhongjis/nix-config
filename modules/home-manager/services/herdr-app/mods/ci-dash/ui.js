@@ -81,7 +81,7 @@ export function segmented(t, id, options, value, onPick) {
       const on = option === value;
       return div().id(`${id}-${option}`).h_full().px(16).flex().items_center().text_size(12).cursor_pointer()
         .when(i > 0, (e) => e.border_l(1).border_color(t.border))
-        .bg(on ? tint(t, t.accent, "33") : t.background).text_color(on ? t.accent : t.muted).when(on, (e) => e.font_semibold())
+        .bg(on ? tint(t, t.accent, "33") : t.surface).text_color(on ? t.accent : t.muted).when(on, (e) => e.font_semibold())
         .hover((s) => s.bg(on ? tint(t, t.accent, "33") : t.hover))
         .on_click((_e, cx) => onPick(option, cx)).child(option);
     }));
@@ -111,7 +111,7 @@ export function stepper(t, id, steps, current, wide, onGo) {
 /** A selectable filter such as `Failed 2`. */
 export function filterChip(t, id, label, count, active, onClick, color) {
   return h_flex().id(id).h(26).px(10).gap(6).flex_none().items_center().rounded(8).text_size(12).cursor_pointer()
-    .bg(active ? t.selected : t.background).text_color(active ? t.foreground : t.muted).hover((s) => s.bg(active ? t.selected : t.hover))
+    .bg(active ? t.selected : t.surface).text_color(active ? t.foreground : t.muted).hover((s) => s.bg(active ? t.selected : t.hover))
     .on_click((_e, cx) => onClick(cx))
     .when(Boolean(color), (e) => e.child(div().size(6).rounded(3).flex_none().bg(color)))
     .child(label)

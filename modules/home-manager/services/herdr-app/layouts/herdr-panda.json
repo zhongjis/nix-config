@@ -18,9 +18,10 @@
             "mod": "workspace-chrome"
           },
           "size": {
-            "px": 46
+            "px": 42
           },
-          "window_drag": true
+          "window_drag": true,
+          "radius": 10
         },
         {
           "id": "sidebar-lists",
@@ -33,9 +34,10 @@
                 "mod": "panda-spaces"
               },
               "size": {
-                "weight": 2
+                "weight": 1
               },
-              "min": 90
+              "min": 90,
+              "radius": 10
             },
             {
               "id": "agents",
@@ -44,11 +46,13 @@
                 "mod": "panda-focus"
               },
               "size": {
-                "weight": 1
+                "weight": 2
               },
-              "min": 90
+              "min": 90,
+              "radius": 10
             }
-          ]
+          ],
+          "gap": 6
         },
         {
           "id": "sidebar-footer",
@@ -60,8 +64,9 @@
             }
           },
           "size": {
-            "px": 44
-          }
+            "px": 34
+          },
+          "radius": 10
         }
       ],
       "size": {
@@ -69,8 +74,8 @@
       },
       "min": 44,
       "max": 480,
-      "background": "chrome",
-      "resizable": false
+      "resizable": false,
+      "gap": 6
     },
     {
       "id": "work",
@@ -85,7 +90,8 @@
           "size": {
             "px": 42
           },
-          "window_drag": true
+          "window_drag": true,
+          "radius": 10
         },
         {
           "id": "work-body",
@@ -105,7 +111,7 @@
                     "height": 30,
                     "position": "top"
                   },
-                  "background": "background",
+                  "background": "surface",
                   "border": {
                     "width": 1,
                     "color": "border"
@@ -182,8 +188,7 @@
               "hidden": true
             }
           ],
-          "padding": 8,
-          "gap": 8
+          "gap": 6
         },
         {
           "id": "status",
@@ -192,11 +197,13 @@
             "mod": "workspace-status"
           },
           "size": {
-            "px": 28
-          }
+            "px": 34
+          },
+          "radius": 10
         }
       ],
-      "resizable": false
+      "resizable": false,
+      "gap": 6
     }
   ],
   "floating": [
@@ -222,18 +229,76 @@
       }
     }
   ],
-  "background": "canvas",
+  "background": "#1113274d",
   "terminal_padding": [
     14,
     12
   ],
-  "divider": {
-    "width": 1,
-    "color": "border"
-  },
   "titlebar": "none",
   "traffic_lights": [
     12,
     16
-  ]
+  ],
+  "title": "Panda",
+  "window_blur": true,
+  "gap": 6,
+  "padding": 6,
+  "colors": {
+    "chrome": "#12132200",
+    "background": "#1e1e2e00",
+    "muted": "#bdc4de",
+    "dim": "#a4abc2"
+  },
+  "options": {
+    "panel_opacity": {
+      "kind": "choice",
+      "label": "Panel opacity",
+      "description": "Applies to the sidebar, bars, panels and Fleet. Terminals stay opaque.",
+      "default": "84",
+      "choices": [
+        { "value": "76", "label": "76%" },
+        { "value": "84", "label": "84%" },
+        { "value": "92", "label": "92%" },
+        { "value": "100", "label": "100%" }
+      ],
+      "set": {
+        "76": {
+          "brand": { "background": "#121322c2" },
+          "spaces": { "background": "#121322c2" },
+          "agents": { "background": "#121322c2" },
+          "sidebar-footer": { "background": "#121322c2" },
+          "tabs": { "background": "#121322c2" },
+          "status": { "background": "#121322c2" },
+          "panel": { "background": "#121322c2" }
+        },
+        "84": {
+          "brand": { "background": "#121322d6" },
+          "spaces": { "background": "#121322d6" },
+          "agents": { "background": "#121322d6" },
+          "sidebar-footer": { "background": "#121322d6" },
+          "tabs": { "background": "#121322d6" },
+          "status": { "background": "#121322d6" },
+          "panel": { "background": "#121322d6" }
+        },
+        "92": {
+          "brand": { "background": "#121322eb" },
+          "spaces": { "background": "#121322eb" },
+          "agents": { "background": "#121322eb" },
+          "sidebar-footer": { "background": "#121322eb" },
+          "tabs": { "background": "#121322eb" },
+          "status": { "background": "#121322eb" },
+          "panel": { "background": "#121322eb" }
+        },
+        "100": {
+          "brand": { "background": "#121322ff" },
+          "spaces": { "background": "#121322ff" },
+          "agents": { "background": "#121322ff" },
+          "sidebar-footer": { "background": "#121322ff" },
+          "tabs": { "background": "#121322ff" },
+          "status": { "background": "#121322ff" },
+          "panel": { "background": "#121322ff" }
+        }
+      }
+    }
+  }
 }

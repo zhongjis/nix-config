@@ -272,7 +272,9 @@ export function summary(tasks) {
   if (you) parts.push(`your turn on ${you === 1 ? asking[0].key : `${you} tasks`}`);
   if (failed) parts.push(`${failed} failed`);
   if (working) parts.push(`${working} working`);
-  if (ready) parts.push(`${ready} PR ready`);
-  const text = !counted ? "" : done === counted ? "all done" : [...parts, `${done}/${counted} done`].join(" · ");
-  return { total, counted, done, failed, ready, merged, inPr, you, waiting, working, text };
+  if (ready) parts.push(`${ready} ${ready === 1 ? "PR" : "PRs"} ready`);
+  const activity = done === counted ? "" : parts.join(" · ");
+  const progress = !counted ? "" : done === counted ? "all done" : `${done}/${counted} done`;
+  const text = [activity, progress].filter(Boolean).join(" · ");
+  return { total, counted, done, failed, ready, merged, inPr, you, waiting, working, activity, progress, text };
 }

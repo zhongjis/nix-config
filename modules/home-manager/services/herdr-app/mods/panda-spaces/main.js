@@ -1,5 +1,6 @@
 // Workspace spaces: stable colors, worktrees under their checkout, and groups by machine.
 // A row shows ahead/behind and PR status; its agent count and repo fold control appear on hover.
+// Keep the fold control visible at rest too, so nested worktrees are discoverable.
 // Click to go to the first terminal (or open a shell), right-click for the menu, drag to reorder.
 // Vacant worktrees fold into their own summary. Removed folders keep their row if a space is open there.
 
@@ -20,7 +21,7 @@ function find(node, id) {
 }
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
-const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+const sidebarWidth = () => find(layout(), "sidebar")?.size?.px ?? Infinity;
 
 // Out of the rail, back to the width it had: workspace-chrome's toggle, whose brand row has no room for it on the
 // macOS rail. Mods edited before the rail went by width still read the flag.
@@ -59,7 +60,7 @@ function ink(t, color) {
     const m = luminance(c);
     return l == null || m == null ? 0 : (Math.max(l, m) + 0.05) / (Math.min(l, m) + 0.05);
   };
-  return contrast(t.background) > contrast(t.foreground) ? t.background : t.foreground;
+  return contrast(t.surface) > contrast(t.foreground) ? t.surface : t.foreground;
 }
 // Halfway between two #rrggbb colors: "changes requested" is blocked's red toward working's yellow, an orange no
 // theme key carries (Stylix maps ansi3 and working to the same yellow). Anything else: the first color.
@@ -471,14 +472,17 @@ export default class Spaces extends View {
 
   badge(g, t) {
     const pr = this.repos.pr(g);
-    if (!pr) return div();
-    const [color, state] = pr.ci === "fail" ? [t.blocked, "CI failing"]
-      : pr.review === "CHANGES_REQUESTED" ? [mix(t.blocked, t.working), "changes requested"]
-      : pr.ci === "pending" ? [t.working, "CI running"]
-      : pr.review === "APPROVED" && (pr.ci === "pass" || pr.ci === null) ? [t.done, "approved, ready to merge"]
-      : [t.dim, "waiting for review"];
-    const label = `#${pr.number} · ${state}`;
-    return h_flex().id(`pr-${g.repo}-${g.folder}-${pr.number}`).flex_none().h(22).px(4).items_center().rounded(5)
+    if (!pr) return null;
+    // CI and review are independent. Passing checks alone do not make a PR ready.
+    const [mark, color, ci] = pr.ci === "fail" ? ["x", t.blocked, "CI failing"]
+      : pr.ci === "pending" ? ["clock", t.working, "CI running"]
+      : pr.ci === "pass" ? ["check", t.done, "CI passed"] : [];
+    const changes = pr.review === "CHANGES_REQUESTED", approved = pr.review === "APPROVED";
+    const review = changes ? "changes requested" : !approved ? "waiting for review"
+      : pr.ci === "pass" || pr.ci === null ? "approved, ready to merge" : "approved";
+    const reviewColor = changes ? mix(t.blocked, t.working) : approved ? t.done : t.muted;
+    const label = [`#${pr.number}`, ci, review].filter(Boolean).join(" · ");
+    return h_flex().id(`pr-${g.repo}-${g.folder}-${pr.number}`).flex_none().h(24).px(4).gap(3).items_center().rounded(5).text_size(11.5).text_color(t.muted)
       .cursor_pointer().hover(s => s.bg(t.hover)).role("button").accessibility_label(label).tooltip(label)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_mouse_up("left", (_e, cx) => {
@@ -487,22 +491,25 @@ export default class Spaces extends View {
         run("layout.select", { stack: "panel-body", child: "pr" });
         run("layout.show", { id: "panel" });
       })
-      .child(div().size(8).rounded(4).bg(color));
+      .child(mark ? svg(`mods/workspace-chrome/${mark}.svg`).size(12).text_color(color)
+        : div().size(7).rounded(4).bg(reviewColor))
+      .child(div().text_color(changes ? reviewColor : t.muted).child(`#${pr.number}`));
   }
 
   // A branch with its prefix ("feat/") dimmed, so the part that names the work reads first.
   branchLabel(branch, color, t) {
     const cut = branch.lastIndexOf("/") + 1;
-    return h_flex().min_w(0).flex_shrink(1).text_color(color)
-      .when(cut > 0, el => el.child(div().flex_none().text_color(t.dim).child(branch.slice(0, cut))))
-      .child(div().min_w(0).truncate().child(branch.slice(cut)));
+    return h_flex().min_w(0).flex_1().text_color(color)
+      .when(cut > 0 && !this.tight, el => el.child(div().max_w(44).truncate().text_color(t.dim).child(branch.slice(0, cut))))
+      .child(div().min_w(0).truncate().text_ellipsis_start().child(branch.slice(cut)));
   }
 
   // On a repo's row: a chevron that folds or unfolds its worktrees.
   worktreeChip(r, t) {
-    return h_flex().id(`worktrees-${r.g.repo}`).flex_none().h(22).gap(3).px(6).items_center().rounded(5).text_size(11)
-      .text_color(t.dim).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
-      .tooltip(`${r.count} worktree${r.count > 1 ? "s" : ""}`)
+    const label = `${r.open ? "Hide" : "Show"} ${r.count} worktree${r.count > 1 ? "s" : ""}`;
+    return h_flex().id(`worktrees-${r.g.repo}`).flex_none().size(24).items_center().justify_center().rounded(5)
+      .text_color(t.muted).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
+      .role("button").accessibility_label(label).tooltip(label)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_mouse_up("left", (_e, cx) => {
         cx.stop_propagation();
@@ -510,17 +517,26 @@ export default class Spaces extends View {
         localStorage.setItem("worktrees.expanded", JSON.stringify([...this.expanded]));
         cx.notify();
       })
-      .child(svg(`mods/workspace-chrome/chevron-${r.open ? "down" : "right"}.svg`).size(10).flex_none());
+      .child(svg(`mods/workspace-chrome/chevron-${r.open ? "down" : "right"}.svg`).size(13).flex_none());
   }
 
   vacantSummary({ g, summary, showVacant }, t) {
-    const label = `${showVacant ? "−" : "+"}${summary} worktree${summary === 1 ? "" : "s"}`;
-    return h_flex().id(`vacant-${g.repo}`).h(28).flex_none().pl(30).items_center().rounded(8).text_size(11).text_color(t.dim)
-      .cursor_pointer().hover(s => s.bg(t.hover)).role("button").accessibility_label(label)
+    const title = `Unopened worktree${summary === 1 ? "" : "s"}`;
+    const label = `${showVacant ? "Hide" : "Show"} ${summary} ${title.toLowerCase()}`;
+    return h_flex().id(`vacant-${g.repo}`).relative().h(26).flex_none().pl(23).pr(10).gap(7).items_center().rounded(8).text_size(11.5).text_color(t.muted)
+      .cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)).role("button").accessibility_label(label).tooltip(label)
       .on_click((_e, cx) => {
         showVacant ? this.vacantExpanded.delete(g.repo) : this.vacantExpanded.add(g.repo);
         cx.notify();
-      }).child(label);
+      })
+      .child(this.guide(t))
+      .child(svg(`mods/workspace-chrome/chevron-${showVacant ? "down" : "right"}.svg`).size(13).flex_none())
+      .child(div().flex_1().min_w(0).truncate().child(title))
+      .child(div().flex_none().child(String(summary)));
+  }
+
+  guide(t) {
+    return div().absolute().left(14).top(0).bottom(0).w(1).bg(t.border);
   }
 
   hoverRow(id, on, cx) {
@@ -565,17 +581,19 @@ export default class Spaces extends View {
     const { w, g } = r;
     const id = `worktree-${g.repo}-${g.folder}`;
     const hovered = this.hovered === id;
-    const subs = this.subs?.get(r);
-    return h_flex().id(id).h(28).flex_none().px(8).gap(9).items_center().rounded(8).cursor_pointer().hover(s => s.bg(t.hover))
+    const subs = this.subs?.get(r), badge = this.badge(g, t);
+    const branch = g.branch ?? w.name, label = `Open ${branch} as a space`;
+    return h_flex().id(id).relative().h(28).flex_none().pr(6).gap(3).items_center().rounded(8).text_size(12)
       .on_hover((on, cx) => this.hoverRow(id, on, cx))
-      .tooltip(`Open ${base(g.folder)} as a space`)
-      .on_click(() => run("space.new", { folder: g.folder, machine: w.machine ?? "" }))
       .on_mouse_down("right", () => this.worktreeMenu(r))
-      .child(h_flex().pl(22).flex_none().child(svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.dim)))
-      .child(this.branchLabel(g.branch ?? w.name, hovered ? t.foreground : t.muted, t))
-      .child(div().flex_1())
+      .child(this.guide(t))
+      .child(h_flex().id(`${id}-open`).h_full().flex_1().min_w(0).pl(this.tight ? 37 : 45).gap(7).items_center().rounded(7)
+        .cursor_pointer().hover(s => s.bg(t.hover)).role("button").accessibility_label(label).tooltip(label)
+        .on_click(() => run("space.new", { folder: g.folder, machine: w.machine ?? "" }))
+        .child(svg("mods/workspace-chrome/plus.svg").size(13).flex_none().text_color(t.accent))
+        .child(this.branchLabel(branch, hovered ? t.foreground : t.muted, t)))
       .when(hovered && Boolean(subs), el => el.child(this.subChip(w, subs, t)))
-      .child(this.badge(g, t));
+      .when(Boolean(badge), el => el.child(badge));
   }
 
   // A space's avatar: its color, and on it `label` in whichever theme text color reads best there.
@@ -596,7 +614,7 @@ export default class Spaces extends View {
     const label = made ? w.name.slice(prefix + 1) : w.name;
     const detail = gone ? `${gone.worktree ? "worktree" : "folder"} removed — its shells still run there`
       : [w.name, g && `${g.name} · ${g.branch ?? "detached"}`].filter(Boolean).join("\n");
-    const subs = this.subs?.get(r);
+    const subs = this.subs?.get(r), badge = this.badge(g, t);
     const color = fill(t, (shared("space.colors") ?? {})[w.id] ?? "ansi6");
     return v_flex()
       .relative()
@@ -607,6 +625,7 @@ export default class Spaces extends View {
       .justify_center()
       .rounded(8)
       .cursor_pointer()
+      .when(Boolean(tree), el => el.child(this.guide(t)))
       .when(on, (el) => el.bg(t.selected))
       .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
       .on_hover((over, cx) => this.hoverRow(id, over, cx))
@@ -650,20 +669,21 @@ export default class Spaces extends View {
       .on_mouse_down("right", () => g?.linked ? this.worktreeMenu(r) : this.menu(w))
       .child(
         h_flex()
-          .gap(9)
+          .gap(7)
           .items_center()
-          .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.dim)))
+          .when(Boolean(tree), el => el.pl(24).text_size(12).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.muted)))
           .when(!tree, el => el.child(div().size(8).rounded(2).flex_none().bg(color)))
           // The name gives way first when the row is short of room; what follows it keeps its size.
           .child(div().id(`${id}-name`).flex_1().min_w(0).truncate().tooltip(detail)
-            .text_color(gone ? t.dim : on || hovered ? t.foreground : t.muted)
+            .when(Boolean(tree), el => el.text_ellipsis_start())
+            .text_color(gone ? t.dim : tree || on || hovered ? t.foreground : t.muted)
             .when(Boolean(gone), el => el.line_through()).child(label))
           .when(hovered && Boolean(subs), el => el.child(this.subChip(w, subs, t)))
-          .when(hovered && Boolean(r.count), el => el.child(this.worktreeChip(r, t)))
           .when(Boolean(r.failed), el => el.child(div().id(`${id}-worktrees-failing`).size(8).rounded(4).flex_none().bg(t.blocked)
             .tooltip("CI failing on a hidden worktree")))
           .when(Boolean(g?.ahead || g?.behind), el => el.child(this.gitTail(g, t)))
-          .child(this.badge(g, t)),
+          .when(Boolean(badge), el => el.child(badge))
+          .when(Boolean(g && r.count), el => el.child(this.worktreeChip(r, t))),
       );
   }
 
@@ -686,8 +706,8 @@ export default class Spaces extends View {
       .on_click((_e, cx) => this.go(w, cx))
       .child(this.avatar(w, t, [...w.name][0]?.toUpperCase() ?? "?").relative()
         // 8px of red in a 1px ring of the rail's color, so it stands off the avatar.
-        .when(failing, (el) => el.child(h_flex().absolute().right(-4).bottom(-4).size(10).rounded(3).border(1).border_color(t.chrome).bg(t.blocked)
-          .items_center().justify_center().child(svg("mods/panda-spaces/ci-fail.svg").size(6).text_color(t.chrome)))));
+        .when(failing, (el) => el.child(h_flex().absolute().right(-4).bottom(-4).size(10).rounded(3).border(1).border_color(t.surface).bg(t.blocked)
+          .items_center().justify_center().child(svg("mods/panda-spaces/ci-fail.svg").size(6).text_color(t.surface)))));
   }
 
   // The rail's top: the macOS traffic lights fill the brand row there, so expanding gets its own row under it (the
@@ -705,7 +725,8 @@ export default class Spaces extends View {
 
   render(cx) {
     const t = theme();
-    const collapsed = narrow();
+    const width = sidebarWidth(), collapsed = width < 160;
+    this.tight = width < 250;
     this.checkNew(cx);
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
     const sp = spaces();
@@ -727,9 +748,9 @@ export default class Spaces extends View {
         this.endDrag();
         cx.notify();
       })
-      .child(collapsed ? this.railHead(t, newKey) : h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(12).text_color(t.dim)
+      .child(collapsed ? this.railHead(t, newKey) : h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(12).font_medium().text_color(t.muted)
         .child("Spaces")
-        .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6)
+        .child(div().id("space-new").role("button").accessibility_label("New space").size(26).flex_none().flex().items_center().justify_center().rounded(6)
           .cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(newKey ? `New space  ${newKey}` : "New space")
           .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14))))
       .child(v_flex().id("spaces-list").flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always")

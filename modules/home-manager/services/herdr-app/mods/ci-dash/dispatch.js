@@ -256,7 +256,7 @@ export class Dispatch {
   }
 
   box(id, state, t) {
-    return div().id(id).h(30).flex_none().px(10).flex().items_center().rounded(8).bg(t.background).border_1().border_color(t.border).cursor_text()
+    return div().id(id).h(30).flex_none().px(10).flex().items_center().rounded(8).bg(t.surface).border_1().border_color(t.border).cursor_text()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .child(Input.new(state).h_full().w_full().text_size(12).text_color(t.foreground));
   }
@@ -264,7 +264,7 @@ export class Dispatch {
   /** A choice chip; the picked one is tinted with the accent color. */
   chip(id, label, active, onClick, t) {
     return div().id(id).h(26).px(10).flex_none().flex().items_center().rounded(7).text_size(12).border_1()
-      .border_color(active ? t.accent : t.border).bg(active ? tint(t, t.accent, "33") : t.background)
+      .border_color(active ? t.accent : t.border).bg(active ? tint(t, t.accent, "33") : t.surface)
       .text_color(active ? t.accent : t.muted).cursor_pointer().hover((s) => s.bg(active ? tint(t, t.accent, "33") : t.hover))
       .on_click((_e, cx) => onClick(cx)).child(label);
   }

@@ -519,10 +519,10 @@ export class Wide {
     const body = div().absolute().left(0).top(HEAD).w(W).h(bodyH).overflow_hidden();
     if (z < 1 || both) body.child(this.list(cx, t, data, list, i, lay, W, bodyH, z));
     if (z > 0 || both) {
-      body.child(slide(div().id("ground").absolute().left(rect.x).top(rect.y).w(rect.w).h(rect.h)).rounded(9).bg(t.canvas).opacity(z).transition("opacity", SLIDE));
+      body.child(slide(div().id("ground").absolute().left(rect.x).top(rect.y).w(rect.w).h(rect.h)).rounded(9).bg(t.chrome).opacity(z).transition("opacity", SLIDE));
       body.child(m ? this.session(cx, t, m, s, at, { Z, from }) : this.waiting(t, row, z));
     }
-    const el = div().id("wide").relative().size_full().min_w(0).overflow_hidden().rounded(9).bg(t.canvas).text_color(t.foreground).text_size(BODY).track_focus(this.keys)
+    const el = div().id("wide").relative().size_full().min_w(0).overflow_hidden().rounded(9).bg(t.chrome).text_color(t.foreground).text_size(BODY).track_focus(this.keys)
       .on_size_change((sz, cx) => { const k = zoomOf(), w = sz.width / k, h = sz.height / k; if (Math.abs(w - this.size.w) + Math.abs(h - this.size.h) > 1) { this.size = { w, h }; this.draw(cx); } })
       .on_mouse_move((e, cx) => this.point(e, cx))
       .on_hover((on, cx) => { if (!on && this.hover) this.hoverOn(null, cx); })
@@ -628,7 +628,7 @@ export class Wide {
         .role("button").accessibility_label(s.label ??= `${s.title}, ${s.repo}, started ${dayOf(s)} ${time}, ${s.state.say}, ${s.done} of ${s.beads.length} beads done`)
         .on_click((_e, cx) => { if (!on) this.choose(s.id, cx); if (s.beads.length) this.go(1, cx); });
       row.transition("top", { duration: 150, easing: "ease-out" }).transition("height", { duration: 150, easing: "ease-out" });
-      if (on) { row.bg(t.background); if (s.beads.length) row.cursor_pointer(); }
+      if (on) { row.bg(tint(t.foreground, "0e")); if (s.beads.length) row.cursor_pointer(); }
       if (k === 0 || dayOf(list[k - 1]) !== dayOf(s)) row.child(cell(X.day, c.day, dayOf(s)).font_medium());
       row.child(cell(X.day, c.day, time).text_right().text_color(t.muted));
       const dot = div().absolute().left(X.dot).top((lh - 9) / 2).size(9).rounded_full();

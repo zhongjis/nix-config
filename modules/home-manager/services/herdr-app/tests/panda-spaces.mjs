@@ -111,19 +111,21 @@ assert.equal(JSON.stringify(repos.groups[JSON.stringify(["vps", "/r/.git"])].wor
   Object.assign(view, { repos: { pr: (git) => git ? pr : null }, pressed: null, hovered: null });
   // In this repo's Stylix theme ansi3 and `working` are the same yellow: changes requested must still differ from it.
   for (const [ci, review, color, state] of [
-    ["fail", "CHANGES_REQUESTED", "#ff0000", "CI failing"],
-    ["pending", "CHANGES_REQUESTED", "#ff8000", "changes requested"],
-    ["pending", "APPROVED", "#ffff00", "CI running"],
-    ["pass", "APPROVED", "green", "approved, ready to merge"],
+    ["fail", "CHANGES_REQUESTED", "#ff0000", "CI failing · changes requested"],
+    ["pending", "CHANGES_REQUESTED", "#ffff00", "CI running · changes requested"],
+    ["pending", "APPROVED", "#ffff00", "CI running · approved"],
+    ["pass", "APPROVED", "green", "CI passed · approved, ready to merge"],
     [null, "APPROVED", "green", "approved, ready to merge"],
-    ["pass", "REVIEW_REQUIRED", "gray", "waiting for review"],
+    ["pass", "REVIEW_REQUIRED", "green", "CI passed · waiting for review"],
   ]) {
     pr = { ...pr, ci, review };
-    const dot = view.badge(g, t);
-    assert.equal(dot.children[0].attrs.bg, color);
-    assert.equal(dot.children[0].attrs.size, 8);
-    assert.equal(dot.attrs.tooltip, `#88 · ${state}`);
-    assert.equal(dot.attrs.accessibility_label, dot.attrs.tooltip);
+    const badge = view.badge(g, t);
+    const [mark, number] = badge.children;
+    assert.equal(mark.attrs.text_color ?? mark.attrs.bg, color);
+    assert.equal(number.children[0], "#88");
+    assert.equal(number.attrs.text_color, review === "CHANGES_REQUESTED" ? "#ff8000" : "muted");
+    assert.equal(badge.attrs.tooltip, `#88 · ${state}`);
+    assert.equal(badge.attrs.accessibility_label, badge.attrs.tooltip);
   }
   const stop = { stop_propagation() {} };
   runs = [];
@@ -146,8 +148,8 @@ assert.equal(JSON.stringify(repos.groups[JSON.stringify(["vps", "/r/.git"])].wor
   assert.equal(child(plain, "space-s-name").children[0], "my_tool");
   assert.equal(child(idle, "space-s-name").attrs.text_color, "muted");
   assert.equal(child(idle, "subs-s"), undefined);
-  assert.equal(child(idle, `worktrees-${repo}`), undefined);
-  assert.deepEqual(line(idle).at(-2).children.map(el => el.children[0]), ["↑2", "↓3"]);
+  assert.equal(child(idle, `worktrees-${repo}`).attrs.accessibility_label, "Show 2 worktrees");
+  assert.deepEqual(line(idle).at(-3).children.map(el => el.children[0]), ["↑2", "↓3"]);
   idle.attrs.on_hover(true, cx);
   const over = view.row(r, t);
   assert.equal(child(over, "space-s-name").attrs.text_color, "bright");
@@ -181,7 +183,7 @@ assert.equal(JSON.stringify(repos.groups[JSON.stringify(["vps", "/r/.git"])].wor
   Object.assign(view, {
     shown: new Set(["head", "child"]), gone: {}, expanded: new Set([repo]), vacantExpanded: new Set(),
     git: { [JSON.stringify([null, "/r"])]: g, [JSON.stringify([null, "/open"])]: { ...g, ...wt[1], linked: true } },
-    repos: { groups: { [repo]: { worktrees: wt } }, pr: ({ branch }) => branch === "vacant" ? { ci: "fail" } : null },
+    repos: { groups: { [repo]: { worktrees: wt } }, pr: ({ branch }) => branch === "vacant" ? { number: 88, ci: "fail", repo: "example/repo" } : null },
   });
   const rows = view.ordered(false);
   assert.equal(rows.length, 3);
@@ -190,10 +192,27 @@ assert.equal(JSON.stringify(repos.groups[JSON.stringify(["vps", "/r/.git"])].wor
   assert.equal(rows[2].summary, 1);
   assert.equal(rows[0].failed, true);
   const cx = { notify() {} };
-  view.vacantSummary(rows[2], {}).attrs.on_click({}, cx);
+  const disclosure = view.vacantSummary(rows[2], {});
+  assert.equal(disclosure.attrs.accessibility_label, "Show 1 unopened worktree");
+  disclosure.attrs.on_click({}, cx);
   const expanded = view.ordered(false);
   assert.equal(expanded[3].g.folder, "/vacant");
   assert.equal(expanded[0].failed, false);
+  assert.equal(view.vacantSummary(expanded[2], {}).attrs.accessibility_label, "Hide 1 unopened worktree");
+  const vacant = expanded[3];
+  const [guide, open, pr] = view.vacant(vacant, {}).children;
+  assert.equal(guide.attrs.w, 1);
+  assert.equal(open.attrs.accessibility_label, "Open vacant as a space");
+  runs = [];
+  pr.attrs.on_mouse_up[1]({}, { stop_propagation() {} });
+  assert.deepEqual(runs.map(([name]) => name), ["layout.select", "layout.show"]);
+  open.attrs.on_click();
+  assert.equal(JSON.stringify(runs.at(-1)), JSON.stringify(["space.new", { folder: "/vacant", machine: "" }]));
+  view.tight = true;
+  const short = view.branchLabel("feat/fix-for-reconnect", "ink", {});
+  assert.equal(short.children.length, 1);
+  assert.equal(short.children[0].children[0], "fix-for-reconnect");
+  assert.ok(Object.hasOwn(short.children[0].attrs, "text_ellipsis_start"));
   assert.equal(view.ordered(true).length, 2);
   view.worktreeChip(expanded[0], {}).attrs.on_mouse_up[1]({}, { ...cx, stop_propagation() {} });
   const folded = view.ordered(false);

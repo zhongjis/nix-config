@@ -108,6 +108,8 @@ w.spaces = [space("A", true, [{ id: "t1", name: "1", named: false, active: true,
 w.panes = [{ pane: "p1", terminal: "a1", tab: "t1", name: "fix the keys", program: { agent: true, name: "Claude Code" } }];
 w.agents = [{ address: "a1", tab: "t1", status: "blocked", pane_name: "fix the keys", program: { name: "Claude Code" } }];
 const tree = tabs.render(cx);
+assert.equal(find(tree, "panel-fleet").a11y, "Agents");
+assert.equal(find(tree, "panel-files").a11y, "Files");
 assert.ok(texts(find(tree, "tab-t1")).includes("fix the keys"), "the agent's name, not the program's");
 assert.ok(texts(find(tree, "tab-t2")).includes("Mine"), "a tab someone named keeps its name");
 assert.ok(texts(find(tree, "tab-t3")).includes("3"), "an unnamed tab with no agent keeps its number");

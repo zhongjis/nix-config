@@ -79,8 +79,8 @@ export default class ActionsMenu extends View {
     if (!space) return div().size(0);
     const t = theme(), { list, last } = actions(space), draft = this.editing;
     const edit = draft && v_flex().gap(5).p(6).rounded(5).bg(t.raised)
-      .child(Input.new(this.nameInput).w_full().px(6).py(4).bg(t.background).text_color(t.foreground))
-      .child(Input.new(this.commandInput).w_full().px(6).py(4).bg(t.background).text_color(t.foreground))
+      .child(Input.new(this.nameInput).w_full().px(6).py(4).bg(t.surface).text_color(t.foreground))
+      .child(Input.new(this.commandInput).w_full().px(6).py(4).bg(t.surface).text_color(t.foreground))
       .child(h_flex().gap(4).items_center().child("Open in:").children(PLACES.map((where) =>
         button(t, `where-${where}`, where).when(where === draft.where, (el) => el.bg(t.selected))
           .on_click((_e, cx) => { draft.where = where; cx.notify(); }).child(where === "tab" ? "Tab" : "Right split"))))

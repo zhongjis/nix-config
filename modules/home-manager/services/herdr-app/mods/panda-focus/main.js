@@ -64,7 +64,7 @@ function ink(t, color) {
     const m = luminance(c);
     return l == null || m == null ? 0 : (Math.max(l, m) + 0.05) / (Math.min(l, m) + 0.05);
   };
-  return contrast(t.background) > contrast(t.foreground) ? t.background : t.foreground;
+  return contrast(t.surface) > contrast(t.foreground) ? t.surface : t.foreground;
 }
 // panda-subagents' rows (live 50px, hibernated 32px), padding and, under any rows, its key footer (24px): its popup's
 // height for what it will list.
@@ -1187,7 +1187,7 @@ export default class Focus extends View {
         return st === "working" ? [svg("mods/panda-focus/ring-working.svg").absolute().top(0).left(0).size(24).text_color(t.working)]
           : st === "blocked" ? [round(div()).border(2).border_color(t.blocked),
             // At 45° on the ring, 6px of red in a 1px ring of the rail's color.
-            div().absolute().top(0).left(16).size(8).rounded_full().border(1).border_color(t.chrome).bg(t.blocked)]
+            div().absolute().top(0).left(16).size(8).rounded_full().border(1).border_color(t.surface).bg(t.blocked)]
           : st === "done" ? [round(div()).border(1.5).border_color(t.done)]
           : [];
       };
@@ -1307,7 +1307,7 @@ export default class Focus extends View {
     };
     // The gap: a card and the list's 2px in Pinned and Active, a 30px slim row in Settled (stacked without gaps).
     const MOTION = { duration: 150, easing: "ease-out" };
-    const cardH = lifted && from !== "settled" ? d.height : this.cardH ?? 82;
+    const cardH = lifted && from !== "settled" ? d.height : this.cardH ?? 72;
     const gap = (key) => div().id(`gap-${key}`).flex_none().h(plan?.gap !== key ? 0 : plan.section === "settled" ? 30 : cardH + 2)
       .when(dragging, (el) => el.transition("height", MOTION));
     // Each droppable row sits in a lane: the gap that opens above it, the row (folding away once the lifted one is
@@ -1394,6 +1394,7 @@ export default class Focus extends View {
       return xs.some((a) => a.address === this.sweep.origin);
     };
 
+    const compact = (sidebar(layout())?.size?.px ?? 268) < 250;
     // `ghost`: the copy that follows the pointer, drawn without handlers or ids the list already uses.
     const card = (a, ghost) => {
       const st = state(a), on = a.focused;
@@ -1465,14 +1466,18 @@ export default class Focus extends View {
       const chip = wait && sum.text ? sum.text : stuck ? `${stuck} worker${stuck > 1 ? "s" : ""} stuck` : sum?.text ? sum.text
         : going ? `${going} worker${going > 1 ? "s" : ""} working` : "View finished workers";
       const alarm = wait || stuck > 0;
+      // summary() ends with the completion count or "all done". Give it the same right edge on every card.
+      const progress = chip === sum?.text ? sum.progress : "";
+      const activity = progress ? sum.activity : chip;
+      const workers = `${live} worker${live === 1 ? "" : "s"}`;
       // The ticker (see its tracking above): live for TICK, then faded out until it is dropped.
       const tick = !ghost && this.ticks[a.address], ticking = Boolean(tick) && now - tick.at < TICK;
       // Relative only while it glows: its glow is laid over the card's box.
-      const base = v_flex().id(`${ghost ? "ghost-" : ""}card-${a.address}`).px(10).py(8).gap(2).flex_none().rounded(10);
+      const base = v_flex().id(`${ghost ? "ghost-" : ""}card-${a.address}`).px(10).py(5).gap(2).flex_none().rounded(8);
       // The arrival glow, drawn under the content: full on the render that sees it arrive, then faded out over GLOW
       // natively once a render sets its target (see sectionNow).
       const g = !ghost && this.glows?.[a.address];
-      const shine = g && div().id(`glow-${a.address}`).absolute().top(0).left(0).right(0).bottom(0).rounded(10)
+      const shine = g && div().id(`glow-${a.address}`).absolute().top(0).left(0).right(0).bottom(0).rounded(8)
         .bg(tint(g.color, 0.24, t.hover)).opacity(g.armed ? 0 : 1).transition("opacity", { duration: GLOW, easing: "ease-out" });
       return (ghost ? base : row(base, a).role("button").accessibility_label(title(a)).on_hover(hover(a)).cursor_pointer()
         // agent.focus, not pane.focus: in tabs it focuses the pane, and it picks what the agent view shows.
@@ -1480,8 +1485,8 @@ export default class Focus extends View {
         .when(on, (el) => el.bg(t.selected))
         .when(!on && !ghost && !dragging && !this.sweep?.moved, (el) => el.hover((s) => s.bg(t.hover)))
         .when(Boolean(shine), (el) => el.relative().child(shine))
-        .child(h_flex().h(24).gap(6).items_center().text_size(12).text_color(t.muted)
-          .child(avatar(a.space, a.space_name, 14))
+        .child(h_flex().h(20).gap(6).items_center().text_size(compact ? 11 : 12).text_color(t.muted)
+          .child(avatar(a.space, a.space_name, 15))
           // Lifted, a pin keeps its glyph only while it stays among the pins.
           .when(pins.includes(a.address) && (!ghost || plan?.section === "pinned" || !plan), (el) => el.child(svg("mods/workspace-chrome/pin.svg").size(12).flex_none().text_color(t.dim)))
           .child(div().flex_1().min_w(0).truncate().child(machine ? `${a.space_name} · ${machine}` : a.space_name ?? ""))
@@ -1489,17 +1494,20 @@ export default class Focus extends View {
           .child(corner))
         .child(h_flex().gap(8).items_center()
           // Only the one in view is bright, as in T3.
-          .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(on ? t.foreground : t.muted).child(title(a)))
+          .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(on ? t.foreground : t.muted).when(on, (el) => el.font_semibold()).child(title(a)))
           .when(Boolean(pic), (el) => el.child(pic)))
         // The sub-agents part opens a list of them (panda-subagents); a click there peeks at one.
         .when(Boolean(branch || live || sum?.text), (el) => el.child(div().relative().min_w(0)
-          .child(h_flex().id(`sub-${a.address}`).min_w(0).gap(4).items_center().text_size(12).text_color(t.muted)
+          .child(h_flex().id(`sub-${a.address}`).min_w(0).h(20).gap(compact ? 6 : 7).items_center().text_size(compact ? 11 : 11.5).text_color(t.muted)
             // The ticker takes the line over for TICK: this fades out fast, and back in slowly, under it.
             .when(Boolean(tick), (el) => el.opacity(ticking ? 0 : 1).transition("opacity", { duration: ticking ? 150 : FADE, easing: "ease-out" }))
-            .when(Boolean(branch), (el) => el.child(div().min_w(0).truncate().child(branch)))
-            .when(Boolean(branch && (live || sum?.text)), (el) => el.child(div().flex_none().text_color(t.dim).child("·")))
-            .when((Boolean(live) || Boolean(sum?.text)) && !ghost, (el) => el.child(h_flex().id(`subs-${a.address}`).min_w(0).h(24).px(6).gap(4).items_center().rounded(5)
-              .cursor_pointer().role("button").accessibility_label("Show workers").tooltip(`${live} worker${live === 1 ? "" : "s"}`)
+            .child(h_flex().flex_1().min_w(0).overflow_hidden().gap(5).items_center()
+              .when(Boolean(branch), (el) => el
+                .when(!compact, (e) => e.child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none()))
+                .child(div().min_w(0).truncate().text_ellipsis_start().child(branch)))
+              .when(Boolean(branch) && !ghost, (el) => el.id(`branch-${a.address}`).tooltip(branch)))
+            .when((Boolean(live) || Boolean(sum?.text)) && !ghost, (el) => el.child(h_flex().id(`subs-${a.address}`).min_w(0).h(20).gap(compact ? 6 : 7).items_center().rounded(5)
+              .text_color(t.accent).cursor_pointer().role("button").accessibility_label(`Show workers: ${chip}`).tooltip(`${chip} · ${workers}`)
               .hover((s) => s.text_color(t.foreground).bg(t.hover))
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click((_e, cx) => {
@@ -1512,7 +1520,8 @@ export default class Focus extends View {
               // A task waiting on the person, or a stuck worker: red, with a mark that reads without the color.
               .when(alarm, (el) => el.text_color(t.blocked)
                 .child(div().size(14).flex_none().rounded(4).bg(tint(t.blocked, 0.15, t.hover)).text_size(12).font_bold().flex().items_center().justify_center().child("!")))
-              .child(div().min_w(0).truncate().child(chip)))))
+              .when(Boolean(activity), (el) => el.child(div().min_w(0).truncate().child(activity)))
+              .when(Boolean(progress), (el) => el.child(div().min_w(compact ? 55 : 60).flex_none().text_right().text_color(t.muted).child(progress))))))
           .when(Boolean(tick), (el) => el.child(h_flex().id(`tick-${a.address}`).absolute().top(0).left(0).right(0).bottom(0).items_center().px(6).text_size(12)
             .text_color(t[tick.color] ?? t.accent).opacity(ticking ? 1 : 0).transition("opacity", { duration: FADE, easing: "ease-out" })
             .child(div().min_w(0).truncate().child(tick.text))))));
@@ -1611,7 +1620,6 @@ export default class Focus extends View {
       const s = started(a);
       return running(a) && s > 0 && s < Infinity && now - s < 60000;
     });
-    // The first shelf takes the free space above it, so both sit at the bottom.
     // Folded, the Working shelf still says how much under it needs attention: workers stuck on a prompt and tasks
     // waiting on the person (an orchestrator's summary), a red count with a mark.
     const stuckWork = work.reduce((n, a) => n + kids.get(a.address).filter((x) => x === "blocked").length + (sumOf(a)?.you ?? 0), 0);
@@ -1619,13 +1627,14 @@ export default class Focus extends View {
       .tooltip(`${stuckWork} need${stuckWork > 1 ? "" : "s"} attention`).accessibility_label(`${stuckWork} need attention`)
       .child(div().size(14).flex_none().rounded(4).bg(tint(t.blocked, 0.15, t.hover)).text_size(12).font_bold().flex().items_center().justify_center().child("!"))
       .child(String(stuckWork));
-    const shelves = v_flex().id("shelves").pt(12).flex_none()
-      .when(work.length > 0, (el) => el
-        .child(shelf("working-header", "Working", work.length, this.workOpen, () => {
-          this.workOpen = !this.workOpen;
-          localStorage.setItem("working-open", String(this.workOpen));
-        }, stuckChip).on_mouse_move((_e, cx) => aim(null, cx)))
-        .child(v_flex().children(lane("working", busyRows, (a) => card(a), 2))))
+    const workingShelf = work.length > 0 && v_flex().id("working-shelf").flex_none().pt(4)
+      .child(shelf("working-header", "Working", work.length, this.workOpen, () => {
+        this.workOpen = !this.workOpen;
+        localStorage.setItem("working-open", String(this.workOpen));
+      }, stuckChip).on_mouse_move((_e, cx) => aim(null, cx)))
+      .children(lane("working", busyRows, (a) => card(a), 2));
+    // The first shelf takes the free space above it, so both sit at the bottom.
+    const shelves = v_flex().id("shelves").flex_none()
       // T3's Snoozed shelf, between Working and Settled; nothing drops into it (a snooze needs a wake time).
       .when(nap.length > 0, (el) => el
         .child(shelf("snoozed-header", "Snoozed", nap.length, this.napOpen, () => {
@@ -1638,7 +1647,7 @@ export default class Focus extends View {
       .role("button").accessibility_label("Clean up").tooltip(window()?.platform === "macos" ? "Clean up  ⌘⇧R" : "Clean up  Ctrl+Shift+R")
       .on_click((_e, cx) => { cx.stop_propagation(); this.cleanupKey(); })
       .child(`Clean up ${clearable} ⌄`);
-    const tail = v_flex().id("settled").flex_none()
+    const tail = v_flex().id("settled").flex_none().border_t(1).border_color(t.border)
       .child(shelf("settled-header", "Settled", put.length + closed.length, this.open, () => {
         this.open = !this.open;
         this.limit = FIRST;
@@ -1682,7 +1691,8 @@ export default class Focus extends View {
       cx.timer.after(0, () => this.search.focus());
     }
     const top = h_flex().id("focus-top").mx(8).my(5).h(HEAD - 10).px(8).gap(6).flex_none().items_center()
-      .track_focus(this.searchKeys).rounded(6).border(1).border_color(t.border).bg(t.input)
+      .track_focus(this.searchKeys).rounded(7).border(1).border_color(this.searchFocused ? t.accent : t.input).bg(tint(t.canvas, 0.45, t.input))
+      .child(svg("mods/workspace-chrome/search.svg").size(14).flex_none().text_color(t.muted))
       .on_key_down((e, cx) => {
         if (e.keystroke === "escape") {
           this.search.set_value("");
@@ -1696,7 +1706,12 @@ export default class Focus extends View {
         cx.notify();
       })
       .child(Input.new(this.search).id("focus-search").flex_1().min_w(0).h_full().text_size(12).accessibility_label("Search agents"))
-      .child(div().text_size(11).text_color(t.muted).child(window()?.platform === "macos" ? "⌘P" : "Ctrl+Alt+P"));
+      .when(!query, (el) => el.child(div().flex_none().text_size(11).text_color(t.muted).child(window()?.platform === "macos" ? "⌘P" : "Ctrl+Alt+P")))
+      .when(Boolean(query), (el) => el.child(h_flex().id("clear-search").size(24).flex_none().items_center().justify_center().rounded(5)
+        .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .role("button").accessibility_label("Clear search").tooltip("Clear search")
+        .on_click(() => { this.search.set_value(""); this.search.focus(); })
+        .child(svg("mods/workspace-chrome/x.svg").size(13))));
 
     return v_flex().id("t3-focus-root").relative().size_full().min_h(0).bg(t.chrome).text_size(13)
       .on_size_change((size) => { this.height = size.height; this.width = size.width; })
@@ -1742,6 +1757,7 @@ export default class Focus extends View {
         .children(lane("active", out, (a) => card(a), 2))
         .when(out.length === 0 && !dragging, (el) => el.child(div().px(10).py(8).text_size(12).text_color(t.muted)
           .child(every.length ? "Nothing needs you." : "No agent status yet. Agents show up here when they report their status.")))
+        .when(Boolean(workingShelf), (el) => el.child(workingShelf))
         // While dragging, Settled shows even empty: it's where a drop settles.
         // The free space above the shelves pushes them to the bottom; a drag over it lands in Active, as T3's
         // nearest-row drop does.

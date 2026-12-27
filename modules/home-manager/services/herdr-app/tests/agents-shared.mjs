@@ -298,7 +298,7 @@ const succeeded = (key) => task(key, "done", { merged: true, settled: true, resu
 assert.equal(summary([succeeded("A-1"), task("A-2", "worker", { pr: "p" })]).text, "1 working · 1/2 done");
 const four = [succeeded("ABC-1"), task("ABC-12", "you", { pr: "p" }), task("ABC-13", "orch"), task("ABC-14", "queued")];
 assert.deepEqual(summary(four), { total: 4, counted: 4, done: 1, failed: 0, ready: 0, merged: 1, inPr: 1, you: 1, waiting: 0, working: 0,
-  text: "your turn on ABC-12 · 1/4 done" });
+  activity: "your turn on ABC-12", progress: "1/4 done", text: "your turn on ABC-12 · 1/4 done" });
 assert.equal(summary([succeeded("A-1"), task("A-2", "orch", { pr: "p", ready: true }), task("A-3", "queued"), task("A-4", "waiting")]).text,
   "1 PR ready · 1/4 done");
 // Every counted task done: "all done"; abandoned work drops out of the total, and failed work isn't done.

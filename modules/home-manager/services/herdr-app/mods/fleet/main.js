@@ -515,7 +515,7 @@ export default class Fleet extends View {
     this.shownDetail = null;
     const frame = v_flex().id("fleet").track_focus(this.keys).on_key_down((e, cx) => this.onKey(e, cx))
       .on_size_change((sz, cx) => { if (Math.abs(sz.width - this.width) > 1) { this.width = sz.width; cx.notify(); } })
-      .size_full().min_w(0).rounded(9).bg(t.canvas).text_color(t.foreground).text_size(BODY);
+      .size_full().min_w(0).rounded(9).bg(t.chrome).text_color(t.foreground).text_size(BODY);
     if (!roots.length) return frame.child(this.empty(t)).child(this.footer(ui));
     if (!root) {
       return frame.child(div().p(16).text_size(BODY).line_height("20px").text_color(t.muted)
@@ -658,7 +658,7 @@ export default class Fleet extends View {
     const { t } = ui;
     const open = this.openId === task.id, cursor = this.cursor === task.id, ring = cursor && this.keys.is_focused();
     return v_flex().id(`task-${task.id}`).relative().w_full().min_w(0).rounded(12).border_1()
-      .bg(open || ring ? t.selected : t.background).border_color(open ? t.accent : t.border)
+      .bg(open || ring ? t.selected : tint(t.foreground, "0e")).border_color(open ? t.accent : t.border)
       .cursor_pointer().hover((s) => s.border_color(open ? t.accent : t.input))
       .role("button").accessibility_label(`${task.key}, ${turnWord(task)}, ${task.title}`)
       .on_click((_e, cx) => { this.keys.focus(); this.open(task.id, cx); })
@@ -782,7 +782,7 @@ export default class Fleet extends View {
     const age = since > 0 ? took(since, now) : "";
     const meta = [n.app, n.address].filter((x, i, all) => x && all.indexOf(x) === i).join(" · ");
     return v_flex().id(`card-${n.id}`).relative().w(cardW).flex_none().px(12).py(10).gap(6).rounded(12).border_1()
-      .bg(open || ring ? t.selected : t.background).border_color(open ? t.accent : t.border)
+      .bg(open || ring ? t.selected : tint(t.foreground, "0e")).border_color(open ? t.accent : t.border)
       .cursor_pointer().hover((s) => s.border_color(open ? t.accent : t.input))
       .role("button").accessibility_label(`${n.name}, ${agentWord(n.shown)}`)
       .on_click((_e, cx) => { this.keys.focus(); this.open(n.id, cx); })
@@ -1007,7 +1007,7 @@ export default class Fleet extends View {
     // The newest event, once the layout is measured (a jump spent on the wrong element would be lost): a direct child of
     // whichever area scrolls (after the fixed part and its spacer when the detail scrolls whole).
     if (this.tlJump && this.tl.last >= 0 && measured) { this.tlJump = false; sc.scroll_to_item(this.tl.last + (short ? 2 : 0)); }
-    return v_flex().id("fleet-detail").min_h(0).bg(t.popover)
+    return v_flex().id("fleet-detail").min_h(0).bg(t.chrome)
       .on_size_change((sz, cx) => { if (Math.abs(sz.height - this.detailH) > 1) { this.detailH = sz.height; cx.notify(); } })
       .child(this.bar(ui, `${task.key} · ${root.node.name}`))
       .child(body);
@@ -1032,7 +1032,7 @@ export default class Fleet extends View {
     if (answerable) keys.a = () => this.answer.focus();
     this.shownDetail = { kind: "terminal", node: n, answerable, orch: ui.orch ? ui.root.address : null, keys,
       hint: [how === "focus" ? "f focuses" : how === "peek" ? "p peeks" : "", answerable ? "a answers" : ""].filter(Boolean).join(" · ") };
-    return v_flex().id("fleet-detail").min_h(0).bg(solo ? t.canvas : t.popover)
+    return v_flex().id("fleet-detail").min_h(0).bg(t.chrome)
       .when(!solo, (el) => el.child(this.bar(ui, n.name)))
       .child(v_flex().id("detail-body").flex_1().min_h(0).min_w(0).overflow_y_scrollbar().px(16).pt(14).pb(20).gap(14)
         .child(h_flex().gap(10).items_start()

@@ -142,7 +142,7 @@ export default class Tabs extends View {
     const nameOf = namer(), agentIn = new Map();
     for (const a of agents()) if (!agentIn.has(a.tab)) agentIn.set(a.tab, a);
     const button = (id, label, tip, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
-      .tooltip(tip).on_mouse_down("left", stop).on_click(action).child(label);
+      .role("button").accessibility_label(tip).tooltip(tip).on_mouse_down("left", stop).on_click(action).child(label);
     // A drag shows where the tab lands: dimmed where it was, an accent bar on the side of the tab it takes the place of.
     const drop = (on, cx) => { if (this.over !== on) { this.over = on; cx.notify(); } };
     const item = (c, i) => {
@@ -167,7 +167,7 @@ export default class Tabs extends View {
         .child(div().max_w(170).truncate().child(name))
         .when(c.zoomed, el => el.child(div().id(`zoom-${c.id}`).flex_none().text_color(t.muted).tooltip("Zoomed").child(svg("mods/pane/zoom.svg").size(12))))
         .when(Boolean(status), el => el.child(div().id(`status-${c.id}`).size(12).flex_none().flex().items_center().justify_center().tooltip(agentWord(c.status)).child(status(t))))
-        .when(c.active, el => el.child(div().id(`close-${c.id}`).size(24).flex_none().flex().items_center().justify_center().rounded(5).text_color(t.dim).cursor_pointer()
+        .when(c.active, el => el.child(div().id(`close-${c.id}`).size(24).flex_none().flex().items_center().justify_center().rounded(5).text_color(t.dim).cursor_pointer().role("button").accessibility_label("Close tab")
           .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip("Close tab")
           .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12))));
     };
@@ -194,13 +194,13 @@ export default class Tabs extends View {
     const panelButton = (id, label, icon, key) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).size(26).flex_none().items_center().justify_center().rounded(6).cursor_pointer()
-        .bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted).tooltip(key ? `${label}  ${key}` : label)
+        .bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted).role("button").accessibility_label(label).tooltip(key ? `${label}  ${key}` : label)
         .hover(s => s.bg(on ? t.selected : t.hover)).on_mouse_down("left", stop)
         .on_click(() => togglePanel(id)).child(svg(icon).size(14));
     };
     // The window buttons: Windows' own caption glyphs, a size down elsewhere.
     const caption = w?.platform === "windows" ? 16 : 14;
-    return h_flex().id("tabs-bar").size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
+    return h_flex().id("tabs-bar").size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome)
       .on_mouse_up("left", (_e, cx) => { this.pressed = null; drop(null, cx); })
       // A drag that leaves the bar is dropped: its release, out there, never reaches here.
       .on_hover((inside, cx) => { if (!inside && this.pressed !== null) { this.pressed = null; drop(null, cx); } })

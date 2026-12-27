@@ -278,7 +278,7 @@ test("orchestrator summaries are read while the window shows, published when the
   assert.equal(got.text, "your turn on ABC-12 · 1/2 done");
   assert.deepEqual([got.epic, got.total, got.merged, got.you, got.youBead, got.youKey], ["e1", 2, 1, 1, "b1", "ABC-12"]);
   f.render();
-  assert.ok(texts(find(f.tree, "card-O")).includes("your turn on ABC-12 · 1/2 done"), "the workers chip says it");
+  assert.deepEqual(texts(find(f.tree, "subs-O")), ["!", "your turn on ABC-12", "1/2 done"], "the workers chip preserves the alarm and separates progress");
   // The same answer again writes nothing; a changed one does.
   got.at = 7; f.mod.summarize(f.cx); await f.drain();
   assert.equal(f.shared["orch.summary"].O.at, 7);
@@ -291,6 +291,22 @@ test("orchestrator summaries are read while the window shows, published when the
   // An orchestrator whose read failed is missing from the Map: no summary for it.
   f.failRead = false; f.sessions = new Map(); f.mod.summarize(f.cx); await f.drain();
   assert.equal(f.shared["orch.summary"].O, undefined);
+});
+
+test("the Working cards precede the free space, with branch, activity and completion in order", () => {
+  const f = fixture({}, { "orch.summary": { O: { text: "2 PRs ready · 3/8 done", activity: "2 PRs ready", progress: "3/8 done" } } });
+  orchestrator(f);
+  f.panes.push({ pane: "p-O", branch: "feature/long-branch-name" });
+  for (const px of [238, 268]) {
+    f.env.layout = () => ({ id: "sidebar", size: { px } });
+    f.render();
+    const list = find(f.tree, "focus-list").items.map((item) => item.key);
+    assert.ok(list.indexOf("working-shelf") < list.indexOf("active-rest"));
+    assert.ok(list.indexOf("active-rest") < list.indexOf("shelves"));
+    assert.deepEqual(texts(find(f.tree, "sub-O")), ["feature/long-branch-name", "2 PRs ready", "3/8 done"]);
+    f.click(f.tree, "subs-O");
+    assert.equal(f.overlays.at(-1).props.parent, "O");
+  }
 });
 
 test("summaries count closed, idle and hibernated tasks as the panel does", async () => {
@@ -503,6 +519,9 @@ test("search filters cards and folded rows by name and submits the keyboard sele
   key("escape"); f.render(); assert.ok(find(f.tree, "card-b"));
   f.mod.search.set_value("missing"); f.render(); f.mod.search.submit();
   assert.ok(texts(f.tree).includes("No matching agents."));
+  f.click(f.tree, "clear-search"); f.render();
+  assert.equal(f.mod.search.value(), "");
+  assert.ok(find(f.tree, "card-b"));
   assert.equal(f.calls.length, 1);
 });
 

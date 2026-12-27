@@ -22,13 +22,14 @@ export default class SidebarFooter extends View {
   render() {
     const t = theme();
     const ready = Boolean(updates().app.ready);
-    const rail = narrow(), size = rail ? 28 : 32;
+    const rail = narrow(), size = 28;
     const undo = shared("panda-focus.undo");
     const button = (id, icon, label, action) => h_flex().id(id).relative().size(size).flex_none().items_center().justify_center().rounded(8)
-      .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
+      .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
       .role("button").accessibility_label(label).tooltip(label).on_click(action).child(svg(icon).size(16));
     // 4 above the row, 8 in (centered on the rail): herdr-t3's footer in its 44px block.
-    return h_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border).pt(4).gap(4).items_start()
+    // Panda's shorter footer shares the status bar height and centers the buttons vertically.
+    return h_flex().size_full().bg(t.chrome).gap(4).items_center()
       .when(rail, el => el.justify_center()).when(!rail, el => el.px(8))
       // An update waiting: a dot on the gear's corner.
       .child(button("settings", "mods/workspace-chrome/settings.svg", "Settings", () => run("app.settings"))

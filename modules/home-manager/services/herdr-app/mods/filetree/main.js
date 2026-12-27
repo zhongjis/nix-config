@@ -1084,7 +1084,7 @@ export default class FileTree extends View {
       ["ft-forget", "eraser", "Clear the list", () => { this.history = []; try { localStorage.setItem("history", "[]"); } catch {} }],
     ];
 
-    const root = v_flex().id(NAME).size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13)
+    const root = v_flex().id(NAME).size_full().min_h(0).overflow_hidden().bg(panel ? t.chrome : t.surface).text_color(t.foreground).text_size(13)
       .when(panel, (el) => el.rounded(9))
       .track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .on_size_change((size, cx) => {
@@ -1108,7 +1108,7 @@ export default class FileTree extends View {
     return root
       .child(this.summary(t))
       .child(h_flex().flex_none().mx(6).mt(6).mb(4).gap(2).items_center()
-        .child(h_flex().flex_1().min_w(0).h(26).pl(8).pr(this.query ? 1 : 8).gap(6).items_center().rounded(R).bg(t.canvas ?? t.background).border_1().border_color(this.typing ? t.accent : t.input ?? t.border).cursor_text()
+        .child(h_flex().flex_1().min_w(0).h(26).pl(8).pr(this.query ? 1 : 8).gap(6).items_center().rounded(R).bg(t.canvas ?? t.surface).border_1().border_color(this.typing ? t.accent : t.input ?? t.border).cursor_text()
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .child(svg(ICON("search")).size(12).flex_none().text_color(t.dim))
           .child(Input.new(this.input).flex_1().h_full().text_size(12).text_color(t.foreground))

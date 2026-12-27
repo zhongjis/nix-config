@@ -221,7 +221,10 @@ in {
       };
     };
     # Herdr's default `main` layout with the panda-focus agent cards in the sidebar and an Agents panel on the right.
-    layouts.herdr-panda = lib.importJSON ./layouts/herdr-panda.json;
+    # Herdr uses the background alpha for the window and its RGB for terminal cells.
+    layouts.herdr-panda = lib.recursiveUpdate (lib.importJSON ./layouts/herdr-panda.json) (lib.optionalAttrs stylixEnabled {
+      colors.background = "${config.lib.stylix.colors.withHashtag.base00}00";
+    });
     # Mods linking files from mods/shared come from the whole mods folder, so the links resolve when copied.
     mods = {
       panda-focus = "${./mods}/panda-focus";

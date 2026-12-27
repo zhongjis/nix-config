@@ -87,10 +87,10 @@ function ink(t, fill) {
     });
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   };
-  const [f, bg, fg] = [fill, t.background, t.foreground].map(lum);
+  const [f, bg, fg] = [fill, t.surface, t.foreground].map(lum);
   if (f === null || bg === null || fg === null) return t.foreground;
   const ratio = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-  return ratio(f, bg) > ratio(f, fg) ? t.background : t.foreground;
+  return ratio(f, bg) > ratio(f, fg) ? t.surface : t.foreground;
 }
 
 function textButton(t, id, label, onClick, { solid = false, danger = false } = {}) {
@@ -759,7 +759,7 @@ class Viewer {
           .rounded(6)
           .border_1()
           .border_color(t.border)
-          .bg(t.background)
+          .bg(t.surface)
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .child(Input.new(this.url).flex_1().h_full().text_size(12).text_color(t.foreground)),
       )

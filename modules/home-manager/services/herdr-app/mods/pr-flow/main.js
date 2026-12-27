@@ -488,7 +488,7 @@ export default class PrFlow extends View {
   logBlock(card, t) {
     const tr = this.t, log = this.logFor(card);
     if (!log) return null;
-    const box = v_flex().id("log").w_full().p(10).rounded(8).bg(t.background).border_1().border_color(t.border).font_family(mono()).text_size(11).text_color(t.muted).cursor_pointer().hover((s) => s.border_color(t.input));
+    const box = v_flex().id("log").w_full().p(10).rounded(8).bg(t.surface).border_1().border_color(t.border).font_family(mono()).text_size(11).text_color(t.muted).cursor_pointer().hover((s) => s.border_color(t.input));
     if (log.external || log.failed) {
       return div().px(14).child(box.on_click(() => openExternal(log.url)).child(div().font_family(settings().ui_font_family ?? mono()).child(log.external ? tr("open_github") : tr("log_failed"))));
     }
@@ -832,9 +832,9 @@ export default class PrFlow extends View {
     const t = theme();
     // In the layout's side panel it sits flush: the panel draws the frame.
     const panel = Boolean(props()?.panel);
-    const shell = v_flex().size_full().min_h(0).rounded(panel ? 9 : 10).overflow_hidden().bg(t.background).when(!panel, (e) => e.border_1().border_color(t.border)).text_color(t.foreground).text_size(13);
+    const shell = v_flex().size_full().min_h(0).rounded(panel ? 9 : 10).overflow_hidden().bg(panel ? t.chrome : t.surface).when(!panel, (e) => e.border_1().border_color(t.border)).text_color(t.foreground).text_size(13);
     // A pane already has Herdr's own frame around it.
-    if (this.viewer) return v_flex().size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13).child(this.renderViewer(t, cx));
+    if (this.viewer) return v_flex().size_full().min_h(0).overflow_hidden().bg(t.surface).text_color(t.foreground).text_size(13).child(this.renderViewer(t, cx));
     if (this.stale) { this.stale = false; this.tick(cx); }
     this.syncScope(cx);
     const card = this.url ? this.current() : null;

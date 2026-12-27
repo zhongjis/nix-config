@@ -24,6 +24,7 @@ function element() {
         if (key === "when") { if (args[0]) args[1](proxy); } else if (key === "child") node.items.push(args[0]);
         else if (key === "children") node.items.push(...args[0]);
         else if (key === "id") node.key = args[0];
+        else if (key === "bg") node.fill = args[0];
         else if (key === "overflow_y_scrollbar" || key === "overflow_scrollbar" || key === "overflow_y_scroll") node.scrolls = true;
         else if (key === "max_h") node.maxH = args[0];
         else if (String(key).startsWith("on_")) node.handlers[key] = args.at(-1);
@@ -92,7 +93,7 @@ const herdr = {
   },
   notify: (n) => w.notes.push(n), checking: () => false, nextCommand: () => new Promise(() => {}),
   theme: () => ({ foreground: "#ffffff", background: "#000000", muted: "#aaaaaa", blocked: "#ff0000", accent: "#0000ff", working: "#00ff00",
-    done: "#00aa00", border: "#333333", input: "#444444", raised: "#222222", canvas: "#111111", chrome: "#111111", popover: "#111111",
+    done: "#00aa00", border: "#333333", input: "#444444", raised: "#222222", surface: "#1e1e2e", canvas: "#111111", chrome: "#12132200", popover: "#111111",
     selected: "#222222", hover: "#333333", solid: "#ffffff", solid_foreground: "#000000", idle: "#888888", dim: "#666666", unknown: "#777777" }),
   settings: () => ({ font_family: "Mono" }),
   hc: async (args) => { w.hc.push(args); return { code: 0, stdout: "", stderr: "" }; },
@@ -161,6 +162,8 @@ const render = () => { inRender = true; try { const out = fleet.render(cx); retu
 // Another agent (X) has the focus; a fleet.open for O's task b2 arrives.
 w.shared["fleet.open"] = { orch: "O", epic: "e1", bead: "b2", at: Date.now() };
 let tree = render();
+assert.equal(tree.fill, herdr.theme().chrome, "the collapsed panel lets the layout paint its background");
+assert.equal(find(tree, "fleet-detail").fill, herdr.theme().chrome, "task detail keeps the same surface");
 assert.equal(fleet.openId, "b2", "the named task is open, though X is focused");
 assert.equal(fleet.selAddr, "O");
 assert.ok(find(tree, "fleet-detail"), "its detail draws (narrow: in place of the tree)");
@@ -338,6 +341,8 @@ assert.equal(layoutTree.children[0].hidden, true, "the terminals are hidden");
 assert.equal(wide.Z, 1, "it opens on the orchestrator's session");
 const draw = () => { while (timers.length) timers.shift()[1](cx); return render(); };
 tree = draw(); tree = draw();
+assert.equal(tree.fill, herdr.theme().chrome, "expanded Fleet uses the same layout surface");
+assert.equal(find(tree, "card-b2").fill, herdr.theme().surface, "map cards mask the lines underneath");
 assert.ok(find(tree, "card-b2") && find(tree, "card-b3") && find(tree, "wires"));
 // An agent's news reaches the view when it shows something else, not at every redraw of the mod.
 render();
