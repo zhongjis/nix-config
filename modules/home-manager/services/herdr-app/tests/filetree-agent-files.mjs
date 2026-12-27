@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { mkdtemp, mkdir, writeFile, appendFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentKind, piSlug, claudeSlugs, parseEtime, newestSince, parseLine, SessionFiles, readSession, discoverSession } from "../mods/filetree/agent-files.js";
+import { agentKind, piSlug, claudeSlugs, parseEtime, newestSince, parseLine, SessionFiles, readSession, discoverSession, lookAtSession } from "../mods/filetree/agent-files.js";
 
 // Same tool-call shapes/order as upstream session_pi_basic / session_claude_basic.
 const pi = (name, path, timestamp = "2026-07-22T11:08:00.000Z") => JSON.stringify({ type: "message", timestamp,
@@ -71,5 +71,17 @@ try {
   await appendFile(path, "\n");
   assert.equal((await readSession(exec, source, miner))[0].newlyCreated, true);
   assert.equal(miner.offset, Buffer.byteLength(initial + next));
+  // One launch finds the newest log and what the known one gained.
+  let launches = 0;
+  const counted = (...args) => (launches++, isolatedExec(...args));
+  assert.deepEqual(await lookAtSession(counted, source, miner), { path, text: "" });
+  await appendFile(path, pi("read", "more.rs").repeat(200) + pi("read", "last.rs"));
+  launches = 0;
+  const seen = await lookAtSession(counted, source, miner);
+  assert.equal(launches, 1);
+  assert.equal(miner.append(seen.text).length, 200);
+  assert.equal(miner.more, true);
+  assert.equal(miner.append((await lookAtSession(counted, source, miner)).text)[0].abs, `${cwd}/last.rs`);
+  assert.equal(miner.more, false);
 } finally { await rm(dir, { recursive: true, force: true }); }
 console.log("filetree-agent-files: passed (pi/Claude mining, ordering, since-start, discovery and incremental IO)");

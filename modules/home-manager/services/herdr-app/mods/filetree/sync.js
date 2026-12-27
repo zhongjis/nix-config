@@ -102,6 +102,11 @@ export class Sync {
   endOrphans() {
     const known = new Set(spaces().flatMap((s) => s.tabs.map((t) => t.id)));
     if (!known.size) return;
+    // Only a tab gone since the last look, or before the first, leaves an nvim behind; one still starting then lists
+    // a moment later.
+    if (!this.known || [...this.known].some((tab) => !known.has(tab))) this.orphansUntil = Date.now() + WAIT_MS * 2;
+    this.known = known;
+    if (Date.now() > this.orphansUntil) return;
     this.killed ??= new Set();
     for (const t of terminals()) {
       const tab = t.labels?.["filetree.nvim"];

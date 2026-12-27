@@ -78,6 +78,9 @@ export function resolvePath(cwd, path) {
   return "/" + parts.join("/");
 }
 
+// Log records read at a time.
+const BATCH = 200;
+
 // Scan in file order: first op determines 'new', every op updates last touch.
 // The accumulator is retained across appended chunks, not rebuilt on every poll.
 export class SessionFiles {
@@ -86,6 +89,8 @@ export class SessionFiles {
     this.kind = kind; this.cwd = cwd; this.since = since;
     /** @type {Map<string, Touch>} */
     this.touches = new Map(); this.offset = 0; this.sequence = 0;
+    // The last text was a full batch: the log goes on after it.
+    this.more = false;
   }
   /** @param {string} text */
   append(text) {
@@ -96,7 +101,9 @@ export class SessionFiles {
       const point = char.codePointAt(0);
       this.offset += point < 128 ? 1 : point < 2048 ? 2 : point < 65536 ? 3 : 4;
     }
-    for (const line of complete.split("\n")) for (const event of parseLine(line, this.kind)) {
+    const lines = complete.split("\n");
+    this.more = lines.length > BATCH;
+    for (const line of lines) for (const event of parseLine(line, this.kind)) {
       if (event.at !== null && event.at < this.since - 2000) continue;
       const abs = resolvePath(this.cwd, event.path), previous = this.touches.get(abs);
       const touch = { abs, kind: event.op === "read" ? "read" : "write", at: event.at ?? previous?.at ?? this.since,
@@ -112,22 +119,34 @@ export class SessionFiles {
 // offset, head bounds each batch by records. An unfinished final line is reread.
 /** @param {Exec} exec @param {{path: string, on?: string | null}} source @param {SessionFiles} miner */
 export async function readSession(exec, source, miner) {
-  const result = await exec("sh", ["-c", 'tail -c +"$1" "$2" 2>/dev/null | head -n 200', "filetree", String(miner.offset + 1), source.path], { on: source.on });
+  const result = await exec("sh", ["-c", `tail -c +"$1" "$2" 2>/dev/null | head -n ${BATCH}`, "filetree", String(miner.offset + 1), source.path], { on: source.on });
   return result.code === 0 ? miner.append(result.stdout) : [];
 }
 
 /** @param {Exec} exec @param {Source} source */
-export async function discoverSession(exec, source) {
+export const discoverSession = async (exec, source) => (await lookAtSession(exec, source)).path;
+
+// The source's newest log, and in the same launch what readSession would get of the log known so far (`source.path`).
+/** @param {Exec} exec @param {Source & {path?: string | null, dirs?: string[]}} source @param {SessionFiles | null} [miner]
+ * @returns {Promise<{path: string | null, text: string}>} */
+export async function lookAtSession(exec, source, miner = null) {
   const { kind, cwd, since, on } = source;
-  // Respect the agent config roots and canonical cwd, as upstream does.
-  const roots = await exec("sh", ["-c", 'printf "%s\\n%s\\n%s\\n" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/sessions" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" "$(cd "$1" 2>/dev/null && pwd -P)"', "filetree", cwd], { on });
-  if (roots.code !== 0) return null;
-  const [pi, claude, real] = roots.stdout.trimEnd().split("\n");
-  const dirs = [...new Set([cwd, real].filter(Boolean).flatMap((c) => kind === "pi" ? [`${pi}/${piSlug(c)}`] : claudeSlugs(c).map((slug) => `${claude}/${slug}`)))];
-  const result = await exec("sh", ["-c", 'for d do (set -- "$d"/*.jsonl; [ -f "$1" ] || exit 0; if stat -c %Y "$1" >/dev/null 2>&1; then stat -c \'%Y\t%n\' -- "$@"; else stat -f \'%m\t%N\' -- "$@"; fi); done', "filetree", ...dirs], { on });
-  const files = result.stdout.trim().split("\n").flatMap((line) => {
+  let dirs = source.dirs;
+  if (!dirs) {
+    // Respect the agent config roots and canonical cwd, as upstream does.
+    const roots = await exec("sh", ["-c", 'printf "%s\\n%s\\n%s\\n" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/sessions" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" "$(cd "$1" 2>/dev/null && pwd -P)"', "filetree", cwd], { on });
+    if (roots.code !== 0) return { path: null, text: "" };
+    const [pi, claude, real] = roots.stdout.trimEnd().split("\n");
+    dirs = [...new Set([cwd, real].filter(Boolean).flatMap((c) => kind === "pi" ? [`${pi}/${piSlug(c)}`] : claudeSlugs(c).map((slug) => `${claude}/${slug}`)))];
+    // Neither moves while the agent runs; a folder that can't be entered is asked about again.
+    if (real) source.dirs = dirs;
+  }
+  const result = await exec("sh", ["-c", 'at=$1 log=$2; shift 2; for d do (set -- "$d"/*.jsonl; [ -f "$1" ] || exit 0; if stat -c %Y "$1" >/dev/null 2>&1; then stat -c \'%Y\t%n\' -- "$@"; else stat -f \'%m\t%N\' -- "$@"; fi); done; printf "\\0"; [ -z "$log" ] || tail -c +"$at" "$log" 2>/dev/null | head -n '
+    + BATCH, "filetree", String((miner?.offset ?? 0) + 1), (miner && source.path) || "", ...dirs], { on });
+  const end = result.stdout.indexOf("\0"), listing = end < 0 ? result.stdout : result.stdout.slice(0, end);
+  const files = listing.trim().split("\n").flatMap((line) => {
     const tab = line.indexOf("\t");
     return tab < 0 ? [] : [{ mtime: Number(line.slice(0, tab)) * 1000, path: line.slice(tab + 1) }];
   });
-  return newestSince(files, since);
+  return { path: newestSince(files, since), text: end < 0 ? "" : result.stdout.slice(end + 1) };
 }

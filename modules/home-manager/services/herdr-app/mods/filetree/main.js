@@ -6,12 +6,13 @@
 // layout's pane frame, fonts from settings().
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle, TextView } from "gpui-base";
-import { agentKind, parseEtime, SessionFiles, discoverSession, readSession } from "./agent-files.js";
+import { agentKind, parseEtime, SessionFiles, lookAtSession, readSession } from "./agent-files.js";
 import { terminals } from "herdr";
 import ICONS from "./icons.js"; // copied from the file-icons mod (mods cannot import across folders)
 import { Sync } from "./sync.js";
 import { place } from "./lib.js";
 import { hidePanel, panelState, showFiles } from "./panel.js";
+import { script } from "./script.js";
 import { spaces, panes, agents, focused, exec, readTextFile, watchFolder, theme, settings, window, layout, home, appHome, props, run, nextCommand, notify, openOverlay, closeOverlay, shared, setShared } from "herdr";
 
 const NAME = "filetree";
@@ -21,6 +22,8 @@ const PER_FOLDER = 2000;
 const FIND_LIMIT = 200;
 const FLASH_MS = 2700, TINT_MS = 45000, RUNNING_MS = 600000, CHIP_MS = 45000;
 const READ_REVEAL = 12;
+// How often a watched session log is read anyway (ms): the agent may have moved to a log in another folder.
+const LOG_POLL = 10000;
 const PRUNE = [".git", "node_modules", "target", ".venv", "__pycache__", "dist", ".next"];
 const HOME_PRUNE = ["Library", "AppData", ".Trash"];
 const DEFAULTS = { activity: "reads and writes", follow: true, column: "date", open: "preview" };
@@ -106,8 +109,9 @@ function frameLook() {
 }
 // On screen: the window is active, no block above the tree is hidden, and every stack above it
 // shows it. A copy outside the layout (a pane, an overlay) counts as shown.
-function onScreen() {
-  if (window()?.active === false) return false;
+const onScreen = () => window()?.active !== false && inView();
+// The same, whether or not the window is the active one.
+function inView() {
   const path = [];
   const find = (n) => {
     if (!n) return false;
@@ -170,24 +174,43 @@ function location() {
 const windows = (on) => !on && window()?.platform === "windows";
 const psQuote = (s) => "'" + s.replaceAll("'", "''") + "'";
 
-async function listDir(path, on) {
+// The folders' entries, in one launch where there is a shell (each launch forks the whole app): a Map of path ->
+// { entries, more }, or an Error for a folder that can't be listed.
+async function listDirs(paths, on) {
   if (windows(on)) {
-    const r = await exec("powershell", ["-NoProfile", "-Command", `& { param($p) @(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Where-Object Name -ne '.git' | Select-Object -First ${PER_FOLDER + 1} | ForEach-Object { $rp = [bool]($_.Attributes -band [IO.FileAttributes]::ReparsePoint); @{ name=$_.Name; dir=($_.PSIsContainer -and -not $rp); link=$rp; size=$(if ($_.PSIsContainer) {0} else {$_.Length}); mtime=[DateTimeOffset]::new($_.LastWriteTimeUtc).ToUnixTimeMilliseconds() } }) | ConvertTo-Json -Compress } ${psQuote(path)}`]);
-    if (r.code !== 0) throw new Error(r.stderr || "Cannot list this folder");
-    const raw = JSON.parse(r.stdout || "[]"), list = Array.isArray(raw) ? raw : [raw];
-    return { entries: sortEntries(list.slice(0, PER_FOLDER)), more: list.length > PER_FOLDER };
+    const listed = await Promise.all(paths.map((path) => listDir(path).catch((e) => e)));
+    return new Map(paths.map((path, i) => [path, listed[i]]));
   }
-  // One stat call for the folder: GNU's -c, else BSD's -f. "/" can't be in a name, so it splits.
-  const script = `cd "$1" 2>/dev/null || exit 3; set --; for p in * .[!.]* ..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; [ "$p" = .git ] && continue; set -- "$@" "$p"; [ $# -gt ${PER_FOLDER} ] && break; done; [ $# -eq 0 ] && exit 0; if stat -c %s . >/dev/null 2>&1; then stat -c '%F/%s/%Y/%n' -- "$@"; else stat -f '%HT/%z/%m/%N' -- "$@"; fi; exit 0`;
-  const r = await exec("sh", ["-c", script, NAME, path], { on });
-  if (r.code === 3) throw new Error("Cannot open this folder");
-  const list = [];
-  for (const line of r.stdout.split("\n")) {
+  const r = await exec("sh", ["-c", LIST, NAME, ...paths], { on });
+  return parseList(r.stdout, paths, r.stderr);
+}
+
+// One stat call per folder: GNU's -c, else BSD's -f. "/" can't be in a name, so it splits; a line "//<code>" ends each.
+const LIST = `for d do (cd "$d" 2>/dev/null || exit 3; set --; for p in * .[!.]* ..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; [ "$p" = .git ] && continue; set -- "$@" "$p"; [ $# -gt ${PER_FOLDER} ] && break; done; [ $# -eq 0 ] && exit 0; if stat -c %s . >/dev/null 2>&1; then stat -c '%F/%s/%Y/%n' -- "$@"; else stat -f '%HT/%z/%m/%N' -- "$@"; fi; exit 0); echo "//$?"; done`;
+function parseList(stdout, paths, stderr) {
+  const out = new Map();
+  let list = [];
+  for (const line of stdout.split("\n")) {
+    if (/^\/\/\d+$/.test(line)) {
+      out.set(paths[out.size], line === "//0" ? { entries: sortEntries(list.slice(0, PER_FOLDER)), more: list.length > PER_FOLDER } : new Error("Cannot open this folder"));
+      list = [];
+      continue;
+    }
     const m = /^([^/]*)\/(\d+)\/(\d+)\/(.+)$/.exec(line);
     if (!m) continue;
     const kind = m[1].toLowerCase();
     list.push({ name: m[4], dir: kind === "directory", link: kind.includes("link"), size: Number(m[2]), mtime: Number(m[3]) * 1000 });
   }
+  // The answer was cut short: the folders missing from it.
+  for (const path of paths) if (!out.has(path)) out.set(path, new Error(stderr?.trim() || "Cannot list this folder"));
+  return out;
+}
+
+// This Windows computer: one folder per PowerShell.
+async function listDir(path) {
+  const r = await exec("powershell", ["-NoProfile", "-Command", `& { param($p) @(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Where-Object Name -ne '.git' | Select-Object -First ${PER_FOLDER + 1} | ForEach-Object { $rp = [bool]($_.Attributes -band [IO.FileAttributes]::ReparsePoint); @{ name=$_.Name; dir=($_.PSIsContainer -and -not $rp); link=$rp; size=$(if ($_.PSIsContainer) {0} else {$_.Length}); mtime=[DateTimeOffset]::new($_.LastWriteTimeUtc).ToUnixTimeMilliseconds() } }) | ConvertTo-Json -Compress } ${psQuote(path)}`]);
+  if (r.code !== 0) throw new Error(r.stderr || "Cannot list this folder");
+  const raw = JSON.parse(r.stdout || "[]"), list = Array.isArray(raw) ? raw : [raw];
   return { entries: sortEntries(list.slice(0, PER_FOLDER)), more: list.length > PER_FOLDER };
 }
 const sortEntries = (list) => list.sort((a, b) => Number(b.dir) - Number(a.dir) || collator.compare(a.name, b.name));
@@ -217,6 +240,13 @@ async function buildIndex(root, on) {
 }
 
 // ── git ────────────────────────────────────────────────────────────────────────────────
+const GIT = `g() { git ${READ.join(" ")} "$@" 2>/dev/null; }
+g rev-parse --show-toplevel --show-prefix || exit 1
+printf '\\0\\0'
+g status --porcelain=v1 -z -b --no-renames --untracked-files=normal --ignored=traditional -- .
+printf '\\0\\0'
+g rev-parse --verify -q HEAD >/dev/null && g diff HEAD --numstat -z --no-renames -- .
+exit 0`;
 const emptyGit = () => ({ top: "", prefix: "", branch: null, status: new Map(), files: new Map(), ignored: new Set(), untracked: new Set(), diff: new Map(), counts: new Map() });
 
 function parseBranch(record) {
@@ -386,7 +416,7 @@ export default class FileTree extends View {
     this.ctx = { key, root, on }; this.root = root; this.on = on;
     this.entries = new Map(); this.folders = new Set(s?.folders); this.pending = new Set();
     this.cursor = s?.cursor ?? ""; this.git = emptyGit(); this.index = null; this.hits = null; this.searchError = null;
-    this.sizes = new Map(); this.sizing = new Set(); this.error = null; this.limited = false;
+    this.sizes = new Map(); this.sizing = new Set(); this.error = null; this.limited = false; this.read = null;
     this.loading = false; this.again = false; this.watched = null; this.scrollTo = this.cursor || null;
     if (this.query) { this.query = ""; this.input?.set_value(""); }
     this.closePreview();
@@ -407,15 +437,33 @@ export default class FileTree extends View {
     if (!onScreen()) { this.stale = true; return; }
     if (this.loading) { this.again = true; return; }
     const ctx = this.ctx;
-    this.loading = true; this.limited = false;
+    this.loading = true;
     cx.spawn(async (cx) => {
+      let same = false;
       try {
-        for (const path of ["", ...this.folders]) {
-          if (!this.current(ctx)) return;
-          try { await this.loadFolder(path, ctx); }
-          catch (e) { if (!path) throw e; this.folders.delete(path); this.entries.delete(path); }
+        const paths = ["", ...this.folders], full = (path) => join(ctx.root, path);
+        const at = paths.map(full);
+        let listed, said = null;
+        if (windows(ctx.on)) [listed, said] = await Promise.all([listDirs(at, null), script(GIT, [], { cwd: ctx.root }).then((r) => (r.code === 0 ? r.stdout : ""), () => "")]);
+        else {
+          // Folders and Git in one launch. The same answer as last time changes nothing on screen.
+          const r = await exec("sh", ["-c", `${LIST}\nprintf '\\0\\0'\ncd "$1" && {\n${GIT}\n}`, NAME, ...at], { on: ctx.on });
+          const read = JSON.stringify([paths, r.stdout]);
+          if (this.current(ctx) && this.read === read && !this.error) { same = true; this.watch(cx); return; }
+          this.read = read;
+          const cut = r.stdout.indexOf("\0\0");
+          listed = parseList(cut < 0 ? r.stdout : r.stdout.slice(0, cut), at, r.stderr);
+          said = cut < 0 ? "" : r.stdout.slice(cut + 2);
         }
-        await this.readGit(ctx);
+        if (!this.current(ctx)) return;
+        this.readGit(said);
+        this.limited = false;
+        for (const path of paths) {
+          const found = listed.get(full(path));
+          if (!(found instanceof Error)) this.keepFolder(path, found);
+          else if (!path) throw found;
+          else { this.folders.delete(path); this.entries.delete(path); }
+        }
         if (!this.current(ctx)) return;
         this.error = null;
         this.watch(cx);
@@ -425,34 +473,36 @@ export default class FileTree extends View {
           this.loading = false;
           if (this.again) { this.again = false; this.refresh(cx); }
         }
-        cx.notify();
+        if (!same) cx.notify();
       }
     });
   }
 
   async loadFolder(path, ctx) {
-    const { entries, more } = await listDir(join(ctx.root, path), ctx.on);
-    if (!this.current(ctx) || (path && !this.folders.has(path))) return;
+    const at = join(ctx.root, path), found = (await listDirs([at], ctx.on)).get(at);
+    if (found instanceof Error) throw found;
+    this.read = null;
+    if (this.current(ctx)) this.keepFolder(path, found);
+  }
+
+  // Unless it was closed meanwhile.
+  keepFolder(path, { entries, more }) {
+    if (path && !this.folders.has(path)) return;
     this.entries.set(path, entries);
     if (more) this.limited = true;
   }
 
-  async readGit(ctx) {
-    const g = (args) => exec("git", [...READ, ...args], { cwd: ctx.root, on: ctx.on });
+  // GIT's answer; "\0\0" (an empty record, in none of its parts) between them. "" outside a repo.
+  readGit(said) {
     const git = emptyGit();
-    const top = await g(["rev-parse", "--show-toplevel", "--show-prefix"]).catch(() => null);
-    if (top?.code === 0) {
-      const [dir, prefix = ""] = top.stdout.split("\n");
+    if (said) {
+      const [top, status = "", numstat = ""] = said.split("\0\0");
+      const [dir, prefix = ""] = top.split("\n");
       git.top = dir.trim(); git.prefix = prefix.trim();
-      const status = await g(["status", "--porcelain=v1", "-z", "-b", "--no-renames", "--untracked-files=normal", "--ignored=traditional", "--", "."]);
-      if (status.code === 0) parseStatus(status.stdout, git);
-      const head = await g(["rev-parse", "--verify", "-q", "HEAD"]);
-      if (head.code === 0) {
-        const numstat = await g(["diff", "HEAD", "--numstat", "-z", "--no-renames", "--", "."]);
-        if (numstat.code === 0) parseNumstat(numstat.stdout, git);
-      }
+      parseStatus(status, git);
+      parseNumstat(numstat, git);
     }
-    if (this.current(ctx)) this.git = git;
+    this.git = git;
   }
 
   watch(cx) {
@@ -619,17 +669,29 @@ export default class FileTree extends View {
     this.activityKey = null;
     /** @param {import("gpui-kit").Context} cx */
     const poll = (cx) => {
-      if (this.activityBusy) return;
-      const f = focused(), tab = panes().find((p) => p.pane === props()?.pane)?.tab ?? f?.tab;
+      // Only while on screen: the first poll once it shows again catches up.
+      if (this.activityBusy || window()?.visible === false || !inView()) return;
+      // Any change of the focus, panes or agents reruns render, so between those, and with its log quiet, the last
+      // answer holds.
+      const last = this.activitySessions.get(this.activityKey);
+      const quiet = !this.activityKey || (last?.watch && !last.dirty && !this.activityRestoring);
+      if (quiet && !this.moved && Date.now() - this.polledAt < LOG_POLL) return;
+      this.moved = false; this.polledAt = Date.now();
+      const f = focused(), mine = props()?.pane, tab = (mine && panes().find((p) => p.pane === mine)?.tab) ?? f?.tab;
       const candidates = agents().filter((a) => a.tab === tab && agentKind(a.app, a.program?.key));
       const agent = candidates.find((a) => a.address === f?.terminal || a.focused) ?? candidates[0];
       const facts = agent && terminals().find((t) => t.address === agent.address);
       const key = facts ? JSON.stringify([tab, agent.address, facts.foreground?.pid, facts.created_ms]) : null;
       if (key !== this.activityKey) {
+        const left = this.activitySessions.get(this.activityKey), watch = left?.watch;
+        if (watch) { left.watch = null; watch.cancel(); }
         this.activityKey = key; this.activityRestoring = true;
         this.history = []; this.flashes.clear(); cx.notify();
       }
       if (!key) return;
+      // Its log is watched, and quiet since the last read.
+      const known = this.activitySessions.get(key);
+      if (known?.watch && !known.dirty && !this.activityRestoring && Date.now() - known.readAt < LOG_POLL - 500) return;
       this.activityBusy = true;
       cx.spawn(async (cx) => {
         try { await this.readActivity({ key, agent, facts }, cx); }
@@ -664,13 +726,18 @@ export default class FileTree extends View {
       if (!state.cwd) return;
       this.activitySessions.set(key, state);
     }
-    const path = await discoverSession(exec, state);
+    state.dirty = false; state.readAt = Date.now();
+    const { path, text } = await lookAtSession(exec, state, state.miner);
     if (!path || this.activityKey !== key) return;
     const restore = this.activityRestoring || path !== state.path;
+    let fresh;
     if (path !== state.path) {
       state.path = path; state.miner = new SessionFiles(state);
-    }
-    const fresh = await readSession(exec, state, state.miner);
+      fresh = await readSession(exec, state, state.miner);
+    } else fresh = state.miner.append(text);
+    // A long log comes a batch at a time: more on the next poll.
+    if (state.miner.more) state.dirty = true;
+    if (!on && this.activityKey === key) this.watchLog(state);
     if (this.activityKey !== key || (!fresh.length && !restore)) return;
     const mode = this.config.activity;
     for (const event of fresh) {
@@ -686,6 +753,26 @@ export default class FileTree extends View {
     this.activityRestoring = false;
     this.activityError = null;
     cx.notify();
+  }
+
+  // Marks a local session's log as changed, so quiet ones aren't read every second. Unwatchable: polled as before.
+  /** @param {any} state */
+  watchLog(state) {
+    const dir = dirOf(state.path);
+    if (state.watch?.dir === dir || state.unwatchable === dir) return;
+    state.watch?.cancel();
+    // What came between the last read and this watch.
+    state.dirty = true;
+    const watch = state.watch = { dir, cancel: () => watch.pending?.cancel() };
+    (async () => {
+      try {
+        while (state.watch === watch) {
+          watch.pending = watchFolder(dir);
+          await watch.pending;
+          state.dirty = true;
+        }
+      } catch { state.unwatchable = dir; if (state.watch === watch) state.watch = null; }
+    })();
   }
 
   related(cwd) {
@@ -1029,6 +1116,7 @@ export default class FileTree extends View {
     if (this.menu) return this.renderMenu(cx);
     if (this.controller) { this.controller.look(cx); return div(); }
     if (this.toggleOverlay) return div();
+    this.moved = true;
     this.sync(cx);
     const req = shared(`${NAME}.preview`);
     if (req && req.n !== this.seenPreview) { this.seenPreview = req.n; if (req.root === this.root) this.show(req.rel, cx, true); }
