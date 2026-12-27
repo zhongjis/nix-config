@@ -7,7 +7,9 @@
   ...
 }: let
   inherit (pkgs.stdenv.hostPlatform) system;
-  cliProxyApi = inputs.llm-agents.packages.${system}.cli-proxy-api;
+  cliProxyApi = inputs.llm-agents.packages.${system}.cli-proxy-api.overrideAttrs (old: {
+    patches = (old.patches or []) ++ [./startup-readiness.patch];
+  });
   usageKeeper = inputs.llm-agents.packages.${system}.cpa-usage-keeper;
   keeperStateDir = "${config.xdg.stateHome}/cpa-usage-keeper";
   sopsFile = inputs.self + "/secrets/ai-tokens.yaml";
@@ -18,8 +20,10 @@
   apiKeyClients = ["claude" "pi" "codex"];
   configFile = "${stateDir}/config.yaml";
   managementKeyFile = config.sops.secrets.cliproxyapi_management_key.path;
+  keyDigest = "${stateDir}/management-key.sha256";
   yamlQuote = value: "'${lib.replaceStrings ["'"] ["''"] value}'";
   initialize = pkgs.writeShellScript "cliproxyapi-initialize" ''
+    set -euo pipefail
     stateDir=${lib.escapeShellArg stateDir}
     authDir=${lib.escapeShellArg authDir}
     apiKeysDir=${lib.escapeShellArg apiKeysDir}
@@ -45,7 +49,10 @@
     done
 
     ${pkgs.coreutils}/bin/test -s "$managementKeyFile"
-    managementKeyYaml="$(${pkgs.python3}/bin/python3 -c 'import json, sys; json.dump(sys.stdin.read(), sys.stdout)' < "$managementKeyFile")"
+    digest="$(${pkgs.coreutils}/bin/sha256sum < "$managementKeyFile")"
+    managementKey="$(< "$managementKeyFile")"
+    test -n "$managementKey"
+    managementKeyYaml="$(printf '%s' "$managementKey" | ${pkgs.python3}/bin/python3 -c 'import json, sys; json.dump(sys.stdin.read(), sys.stdout)')"
     umask 077
     configTmp="$(${pkgs.coreutils}/bin/mktemp "$stateDir/.config.yaml.XXXXXX")"
     trap '${pkgs.coreutils}/bin/rm -f "$configTmp"' EXIT
@@ -53,6 +60,7 @@
       ${pkgs.coreutils}/bin/printf '%s\n' \
         'host: 127.0.0.1' \
         'port: 8317' \
+        'shutdown-timeout: 15' \
         'usage-statistics-enabled: true' \
         ${lib.escapeShellArg "auth-dir: ${yamlQuote authDir}"} \
         'api-keys:'
@@ -73,6 +81,11 @@
     ${pkgs.coreutils}/bin/chmod 600 "$configTmp"
     ${pkgs.coreutils}/bin/mv -f "$configTmp" "$configFile"
     trap - EXIT
+
+    # Only service startup records the key in use. The login helper also runs this script.
+    if [[ ''${1-} == --service ]]; then
+      printf '%s\n' "$digest" > ${lib.escapeShellArg keyDigest}
+    fi
   '';
   startKeeper = pkgs.writeShellScript "cpa-usage-keeper-start" ''
     set -euo pipefail
@@ -111,11 +124,21 @@ in {
     inherit sopsFile;
   };
 
+  # Home Manager restarts sops-nix on every switch. Restart both consumers only on rotation.
+  home.activation.rotateCliProxyApiKey = lib.hm.dag.entryAfter ["sops-nix" "reloadSystemd"] ''
+    if ${pkgs.systemd}/bin/systemctl --user is-active --quiet cliproxyapi.service; then
+      test -s ${lib.escapeShellArg managementKeyFile}
+      if ! ${pkgs.coreutils}/bin/sha256sum --check --status ${lib.escapeShellArg keyDigest} < ${lib.escapeShellArg managementKeyFile}; then
+        run ${pkgs.systemd}/bin/systemctl --user restart cliproxyapi.service
+      fi
+    fi
+  '';
+
   home.packages = [
     cliProxyApi
     (pkgs.writeShellScriptBin "cliproxyapi-login" ''
       umask 077
-      ${initialize}
+      ${initialize} || exit 1
       exec ${lib.getExe cliProxyApi} --config ${lib.escapeShellArg configFile} --codex-login "$@"
     '')
   ];
@@ -124,12 +147,12 @@ in {
     Unit = {
       Description = "CLIProxyAPI";
       After = ["sops-nix.service"];
-      Requires = ["sops-nix.service"];
+      Wants = ["sops-nix.service"];
       # The keeper Requires this unit, so a proxy restart stops it; bring it back.
       Upholds = ["cpa-usage-keeper.service"];
     };
     Service = {
-      ExecStartPre = "${initialize}";
+      ExecStartPre = "${initialize} --service";
       ExecStart = "${lib.getExe cliProxyApi} --config ${lib.escapeShellArg configFile}";
       Restart = "on-failure";
       RestartSec = "5s";
@@ -151,7 +174,8 @@ in {
     Unit = {
       Description = "CPA Usage Keeper";
       After = ["cliproxyapi.service" "sops-nix.service"];
-      Requires = ["cliproxyapi.service" "sops-nix.service"];
+      Wants = ["sops-nix.service"];
+      Requires = ["cliproxyapi.service"];
     };
     Service = {
       ExecStart = "${startKeeper}";

@@ -1,0 +1,45 @@
+--- a/sdk/cliproxy/service_lifecycle.go
++++ b/sdk/cliproxy/service_lifecycle.go
+@@ -4,9 +4,12 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"net/http"
+ 	"os"
++	"sync/atomic"
+ 	"time"
+ 
++	"github.com/gin-gonic/gin"
+ 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api"
+ 	"github.com/router-for-me/CLIProxyAPI/v8/internal/home"
+ 	"github.com/router-for-me/CLIProxyAPI/v8/internal/redisqueue"
+@@ -139,7 +142,20 @@
+ 	}
+ 
+ 	// handlers no longer depend on legacy clients; pass nil slice initially
+-	s.server = api.NewServer(cfg, s.coreManager, s.accessManager, s.configPath, s.serverOptions...)
++	// The listener opens before the watcher publishes the initial model registry.
++	var ready atomic.Bool
++	options := s.serverOptions
++	if !homeEnabled {
++		options = append(options, api.WithMiddleware(func(c *gin.Context) {
++			if !ready.Load() {
++				c.Header("Retry-After", "1")
++				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
++					"error": gin.H{"type": "api_error", "message": "Model registry is starting"},
++				})
++			}
++		}))
++	}
++	s.server = api.NewServer(cfg, s.coreManager, s.accessManager, s.configPath, options...)
+ 	s.syncPluginRuntimeConfig(ctx)
+ 	if homeEnabled {
+ 		s.configRuntimeMu.Lock()
+@@ -236,6 +252,7 @@
+ 		s.configRuntimeMu.Unlock()
+ 	}
+ 
++	ready.Store(true)
+ 	s.registerModelRefreshCallback()
+ 	if !homeEnabled {
+ 		go s.runAntigravityModelRefresh(ctx)
