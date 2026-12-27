@@ -44,7 +44,7 @@ function element() {
   return el;
 }
 const stand = { div: element, h_flex: element, v_flex: element, svg: element,
-  spaces: () => liveSpaces, panes: () => livePanes, run: (name, args) => runs.push([name, args]), home: () => "/home/me",
+  spaces: () => liveSpaces, panes: () => livePanes, window: () => ({ active: true }), run: (name, args) => runs.push([name, args]), home: () => "/home/me",
   shared: (key) => published.get(key), setShared: (key, value) => published.set(key, value) };
 const mainSrc = await readFile(new URL("../mods/panda-spaces/main.js", import.meta.url), "utf8");
 const natives = {};
@@ -57,7 +57,7 @@ for (const [, names, from] of mainSrc.matchAll(/^import \{([^}]+)\} from "([^.][
 const main = await load(new URL("../mods/panda-spaces/main.js", import.meta.url));
 await main.link((name, parent) => natives[name] ?? (name === "herdr" ? herdr : load(new URL(name, parent.identifier))));
 await main.evaluate();
-const Spaces = main.namespace.default;
+const main_ns = main.namespace, Spaces = main_ns.default;
 
 // The shown tab first; agents (a status, or an agent program) are skipped; a busy shell counts.
 const space = { tabs: [{ id: "a", active: false }, { id: "b", active: true }] };
@@ -240,6 +240,47 @@ assert.equal(JSON.stringify(repos.groups[JSON.stringify(["vps", "/r/.git"])].wor
   view.go({ id: "s" }, cx);
   await Promise.all(spawned);
   assert.equal(JSON.stringify(runs), JSON.stringify([["space.select", { id: "s" }], ["space.select", { id: "s" }], ["tab.new", { space: "s", focus: true, folder: "/repo" }]]));
+}
+
+// Every place of a machine is asked about in one process, and reads as `git status` would say it.
+{
+  const root = mkdtempSync(join(tmpdir(), "panda-spaces-"));
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  const main = join(root, "it's a repo"), tree = join(root, "tree"), plain = join(root, "plain");
+  execFileSync("mkdir", [main, plain]);
+  git(main, "init", "-b", "main");
+  git(main, "commit", "--allow-empty", "-m", "one");
+  git(main, "worktree", "add", "-b", "topic", tree);
+  git(tree, "branch", "--set-upstream-to=main");
+  git(tree, "commit", "--allow-empty", "-m", "two");
+  git(tree, "commit", "--allow-empty", "-m", "three");
+  git(main, "commit", "--allow-empty", "-m", "four");
+  const view = Object.create(Spaces.prototype), looked = [];
+  Object.assign(view, { git: {}, gone: {}, checked: {}, unsure: new Set(), repos: { groups: {}, refresh: () => {} }, watch: (repo) => looked.push(repo) });
+  onExec = async (cmd, args) => ({ code: 0, stdout: execFileSync(cmd, args, { encoding: "utf8" }), stderr: "" });
+  execs = [];
+  const key = (dir) => JSON.stringify([null, dir]), repo = JSON.stringify([null, join(main, ".git")]);
+  const all = [main, tree, plain, join(root, "gone")].map(key);
+  await view.check(null, all, {});
+  assert.equal(execs.length, 1, "one process for all of them");
+  const same = (a, b) => assert.deepEqual(JSON.parse(JSON.stringify(a)), b);
+  same(view.git[key(main)], { name: "it's a repo", folder: main, branch: "main", ahead: 0, behind: 0, repo, linked: false });
+  same(view.git[key(tree)], { name: "it's a repo", folder: tree, branch: "topic", ahead: 2, behind: 1, repo, linked: true });
+  assert.equal(view.git[key(plain)], null);
+  same(view.gone, { [key(join(root, "gone"))]: { main: null, worktree: false } });
+  assert.equal(view.unsure.size, 0);
+  git(main, "checkout", "--detach");
+  await view.check(null, [key(main)], {});
+  assert.equal(view.git[key(main)].branch, "(detached)");
+  // The machine is away: what it showed stays, and it is asked again.
+  onExec = async () => { throw new Error("unreachable"); };
+  await view.check(null, all.slice(0, 2), {});
+  assert.equal(view.git[key(tree)].branch, "topic");
+  assert.deepEqual([...view.unsure], all.slice(0, 2));
+  rmSync(root, { recursive: true });
+  const { moves } = main_ns;
+  for (const path of ["/r/.git", "/r/.git/HEAD", "/r/.git/refs/heads/x", "/r/.git/worktrees/w/HEAD", "/r/.git/packed-refs"]) assert.ok(moves(path), path);
+  for (const path of ["/r/.git/index", "/r/.git/worktrees/w/index.lock", "/r/.git/COMMIT_EDITMSG", "/r/.git/refs/heads/x.lock"]) assert.ok(!moves(path), path);
 }
 
 // The worktree menu: uncommitted changes are counted first; with some, removal goes with --force.

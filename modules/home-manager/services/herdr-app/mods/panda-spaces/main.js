@@ -8,6 +8,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { Repositories } from "./repos.js";
 import { mainIn } from "./space.js";
+import { script } from "./script.js";
 import { firstTerminal, firstFolder } from "./terminal.js";
 import { spaces, machines, panes, terminals, focused, keys, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, home } from "herdr";
 
@@ -43,6 +44,33 @@ const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
+// How often the machine list is asked for (ms): with other machines, and with none known.
+const MACHINES = 15000, NO_MACHINES = 60000;
+// A repo's Git folder changes in bursts: at most one look this often (ms).
+const SETTLE = 1000;
+
+// What the list shows of each folder given, asked in one process: each launch from here forks the whole app. Read-only:
+// no optional locks and no fsmonitor cookie, or watch() would wake on it. Answers five NUL-ended fields per folder: how
+// it went (ok, `no` repo, gone, or unsure), its top folder, its common Git folder, its branch, and "<ahead> <behind>".
+const LOOK = `
+g() { git --no-optional-locks -c core.fsmonitor=false "$@"; }
+say() { printf '%s\\0' "$1" "$2" "$3" "$4" "$5"; }
+for d do
+  if [ ! -d "$d" ]; then say gone; continue; fi
+  if ! cd "$d" 2>/dev/null; then say unsure; continue; fi
+  if ! top=$(g rev-parse --show-toplevel 2>/dev/null); then
+    case $(LC_ALL=C g rev-parse --show-toplevel 2>&1) in *"not a git repository"*) say no;; *) say unsure;; esac
+    continue
+  fi
+  say ok "$top" "$(g rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
+    "$(g symbolic-ref --quiet --short HEAD || echo '(detached)')" \
+    "$(g rev-list --left-right --count 'HEAD...@{upstream}' 2>/dev/null)"
+done
+`;
+
+// Whether a changed path in a repo's Git folder can move a branch, its ahead/behind or the worktree list: a refreshed
+// index, a lock or a commit's message can't, and agents running `git status` write those all the time.
+export const moves = (path) => !/(^|\/)(index|COMMIT_EDITMSG|[^/]*\.lock)$/.test(path);
 
 // What a stored color name looks like on an avatar (the same in every mod that draws space avatars): the
 // theme's own color of that name, or a color picked by hand.
@@ -106,16 +134,20 @@ export default class Spaces extends View {
     // Takes the keyboard while a row is dragged, so Esc can put it back.
     this.keys = cx.focus_handle();
     this.refreshMachines(cx);
-    // Its redraw also brings round the fallback look in `due` (only while the window is in front).
-    cx.timer.every(15000, cx => { if (window()?.active) this.refreshMachines(cx); });
+    cx.timer.every(MACHINES, cx => {
+      if (!window()?.active) return;
+      const known = this.machines.length || machines().some((m) => m.name) || Object.keys(this.reconnecting).length;
+      if (known || Date.now() - this.machinesAt >= NO_MACHINES - MACHINES / 2) this.refreshMachines(cx);
+      // The fallback look in `due`.
+      this.checkNew(cx);
+    });
   }
 
   // Called from render, which Herdr reruns whenever spaces, panes or agents change: a new space, a cd or a
   // finished command is seen as it happens. `git status` walks the whole tree, on another machine a process
   // there: only when its answer could have changed (see `due`).
-  checkNew(cx) {
+  checkNew(cx, sp = spaces(), ps = panes()) {
     const now = Date.now();
-    const sp = spaces(), ps = panes();
     for (const s of sp) {
       if (this.shown.has(s.id) || this.born[s.id]) continue;
       this.born[s.id] = now;
@@ -197,9 +229,11 @@ export default class Spaces extends View {
   }
 
   refreshMachines(cx) {
+    this.machinesAt = Date.now();
     cx.spawn(async cx => {
+      const was = JSON.stringify(this.machines);
       try { const r = await hc(["machine", "ls", "--json"]); if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary); } catch {}
-      cx.notify();
+      if (JSON.stringify(this.machines) !== was) cx.notify();
     });
   }
 
@@ -256,78 +290,87 @@ export default class Spaces extends View {
     if (this.refreshing) return;
     this.refreshing = true;
     cx.spawn(async (cx) => {
+      const was = JSON.stringify([this.git, this.gone]);
       while (this.pending.size) {
-        const keys = [...this.pending];
+        const byMachine = new Map();
+        for (const key of this.pending) {
+          const [on] = JSON.parse(key);
+          byMachine.set(on, [...(byMachine.get(on) ?? []), key]);
+        }
         this.pending.clear();
-        for (const key of keys) await this.check(key, cx);
+        // Machines side by side: one that is slow or away doesn't hold up the others.
+        await Promise.all([...byMachine].map(([on, keys]) => this.check(on, keys, cx)));
       }
       const used = new Set(Object.values(this.git).filter(Boolean).map((g) => JSON.parse(g.repo)).filter(([on]) => !on).map(([, repo]) => repo));
       for (const repo of this.watching) if (!used.has(repo)) this.watching.delete(repo);
       this.refreshing = false;
-      cx.notify();
+      if (JSON.stringify([this.git, this.gone]) !== was) cx.notify();
     });
   }
 
-  // One place's git: branch, ahead/behind, its repo.
-  async check(key, cx) {
-    const [on, cwd] = JSON.parse(key);
-    this.checked[key] = Date.now();
-    this.unsure.delete(key);
-    try {
-      // No optional locks: a status that touched the index would wake the watch again.
-      // Writes nothing under .git (index lock, fsmonitor cookie): watch() would wake on it.
-      const r = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v2", "--branch"], { cwd, on });
-      delete this.gone[key];
-      if (r.code !== 0) {
-        // Only git's own "no" is remembered as no repo; anything else is asked again.
-        if (!/not a git repository/i.test(r.stderr)) this.unsure.add(key);
-        this.git[key] = null;
-        return;
-      }
-      // The repo's own .git folder names it; a worktree's top differs from it.
-      const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
-      const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, on });
-      const repo = common.stdout.trim();
-      const name = repo.endsWith("/.git") ? base(repo.slice(0, -5)) : base(repo).replace(/\.git$/, "");
-      const info = { name, folder: top.stdout.trim(), branch: null, ahead: 0, behind: 0, repo: JSON.stringify([on, repo]), linked: repo !== `${top.stdout.trim()}/.git` };
-      for (const line of r.stdout.split("\n")) {
-        if (line.startsWith("# branch.head ")) info.branch = line.slice(14);
-        else if (line.startsWith("# branch.ab ")) {
-          const [a, b] = line.slice(12).split(" ");
-          info.ahead = Math.abs(parseInt(a, 10)) || 0;
-          info.behind = Math.abs(parseInt(b, 10)) || 0;
-        }
-      }
-      this.git[key] = info;
-      if (!on) this.watch(repo, cx);
-      if (window()?.active || !this.repos.groups[info.repo]) this.repos.refresh(info, cx);
-    } catch {
-      // Its folder is gone (a removed worktree; the shells there stay): a plain space now, not asked again. Its repo's
-      // main checkout is kept, for the shell a click opens.
-      const there = await exec("test", ["-d", cwd], { on }).then((r) => r.code === 0, () => null);
-      if (there === false) {
+  // The git of places on one machine: branch, ahead/behind, their repo.
+  async check(on, keys, cx) {
+    for (const key of keys) this.checked[key] = Date.now();
+    const r = await script(LOOK, keys.map((key) => JSON.parse(key)[1]), { on }).catch(() => null);
+    const said = r?.code === 0 ? r.stdout.split("\0") : [];
+    for (const [i, key] of keys.entries()) {
+      const [state, folder, repo, branch, counts] = said.slice(i * 5, i * 5 + 5);
+      this.unsure.delete(key);
+      if (state === "gone") {
+        // Its folder is gone (a removed worktree; the shells there stay): a plain space now, not asked again. Its repo's
+        // main checkout is kept, for the shell a click opens.
         const was = this.git[key];
         this.gone[key] = was ? { main: this.repos.groups[was.repo]?.worktrees[0]?.folder ?? null, worktree: was.linked } : this.gone[key] ?? { main: null, worktree: false };
         this.git[key] = null;
-        return;
+        continue;
       }
-      // Couldn't ask (the machine is away): keep what it showed, look again later.
-      this.git[key] ??= null;
-      this.unsure.add(key);
+      if (!state) {
+        // Couldn't ask (the machine is away): keep what it showed, look again later.
+        this.git[key] ??= null;
+        this.unsure.add(key);
+        continue;
+      }
+      delete this.gone[key];
+      if (state !== "ok") {
+        // Only git's own "no" is remembered as no repo; anything else is asked again.
+        if (state !== "no") this.unsure.add(key);
+        this.git[key] = null;
+        continue;
+      }
+      // The repo's own .git folder names it; a worktree's top differs from it.
+      const name = repo.endsWith("/.git") ? base(repo.slice(0, -5)) : base(repo).replace(/\.git$/, "");
+      const [ahead, behind] = counts.split(/\s+/).map((n) => parseInt(n, 10) || 0);
+      const info = { name, folder, branch, ahead, behind: behind ?? 0, repo: JSON.stringify([on, repo]), linked: repo !== `${folder}/.git` };
+      this.git[key] = info;
+      if (!on) this.watch(repo, cx);
+      if (window()?.active || !this.repos.groups[info.repo]) this.repos.refresh(info, cx);
     }
   }
 
   watch(repo, cx) {
     if (this.watching.has(repo)) return;
     this.watching.add(repo);
+    const mine = JSON.stringify([null, repo]);
+    let at = 0, waiting = false;
+    const look = (cx) => {
+      at = Date.now();
+      waiting = false;
+      // A worktree added or removed shows at once, not at the list's next minute.
+      if (this.repos.groups[mine]) this.repos.groups[mine].at = 0;
+      if (this.watching.has(repo)) this.refreshGit(Object.keys(this.git).filter((k) => this.git[k]?.repo === mine), cx);
+    };
     cx.spawn(async (cx) => {
       try {
         while (this.watching.has(repo)) {
-          await watchFolder(repo);
-          const mine = JSON.stringify([null, repo]);
-          // A worktree added or removed shows at once, not at the list's next minute.
-          if (this.repos.groups[mine]) this.repos.groups[mine].at = 0;
-          if (this.watching.has(repo)) this.refreshGit(Object.keys(this.git).filter((k) => this.git[k]?.repo === mine), cx);
+          const paths = await watchFolder(repo);
+          if (waiting || !paths.some(moves)) continue;
+          // The first change of a burst shows at once, the rest together.
+          const wait = at + SETTLE - Date.now();
+          if (wait <= 0) look(cx);
+          else {
+            waiting = true;
+            cx.timer.after(wait, look);
+          }
         }
       } catch { this.watching.delete(repo); }
     });
@@ -366,8 +409,7 @@ export default class Spaces extends View {
   }
 
   // Spaces in order, each worktree space moved under its main checkout's.
-  ordered(collapsed) {
-    const sp = spaces(), ps = panes();
+  ordered(collapsed, sp = spaces(), ps = panes()) {
     const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
     const list = sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null, gone: this.gone[where(w, ps)] ?? null })).filter((r) => this.shown.has(r.w.id));
@@ -403,15 +445,15 @@ export default class Spaces extends View {
   }
 
   // The rows, under a header per machine once one isn't this computer.
-  grouped(t, collapsed) {
-    const rows = this.ordered(collapsed);
+  grouped(t, collapsed, sp, ps) {
+    const rows = this.ordered(collapsed, sp, ps);
     this.subs = this.subFilters(rows);
     const draw = r => r.summary ? this.vacantSummary(r, t) : r.vacant ? this.vacant(r, t) : collapsed ? this.compact(r, t) : this.row(r, t);
     const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
     const loading = m => {
       const layout = machines().find(k => k.name === m)?.layout;
       return layout === "loading" || (!layout && this.machines.some(k => k.name === m && k.state === "connected"))
-        || spaces().some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
+        || sp.some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
     };
     const loadingRow = m => div().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(8).text_size(12).text_color(t.dim)
       .when(collapsed, el => el.flex().justify_center()).child(collapsed ? "…" : "Loading…");
@@ -598,7 +640,7 @@ export default class Spaces extends View {
 
   // A space's avatar: its color, and on it `label` in whichever theme text color reads best there.
   avatar(w, t, label) {
-    const color = fill(t, (shared("space.colors") ?? {})[w.id] ?? "ansi6");
+    const color = fill(t, this.colors?.[w.id] ?? "ansi6");
     return h_flex().size(18).flex_none().rounded(5).bg(color).items_center().justify_center().text_size(11).font_bold().text_color(ink(t, color)).child(label);
   }
 
@@ -615,7 +657,7 @@ export default class Spaces extends View {
     const detail = gone ? `${gone.worktree ? "worktree" : "folder"} removed — its shells still run there`
       : [w.name, g && `${g.name} · ${g.branch ?? "detached"}`].filter(Boolean).join("\n");
     const subs = this.subs?.get(r), badge = this.badge(g, t);
-    const color = fill(t, (shared("space.colors") ?? {})[w.id] ?? "ansi6");
+    const color = fill(t, this.colors?.[w.id] ?? "ansi6");
     return v_flex()
       .relative()
       .id(id)
@@ -727,12 +769,13 @@ export default class Spaces extends View {
     const t = theme();
     const width = sidebarWidth(), collapsed = width < 160;
     this.tight = width < 250;
-    this.checkNew(cx);
+    const sp = spaces(), ps = panes();
+    this.checkNew(cx, sp, ps);
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
-    const sp = spaces();
     const ids = new Set(sp.map(p => p.id));
-    const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)));
-    let changed = Object.keys(kept).length !== Object.keys(shared("space.colors") ?? {}).length;
+    const stored = shared("space.colors") ?? {};
+    const kept = Object.fromEntries(Object.entries(stored).filter(([id]) => ids.has(id)));
+    let changed = Object.keys(kept).length !== Object.keys(stored).length;
     for (const p of sp) {
       if (kept[p.id] || p.name === "~") continue;
       const uses = c => Object.values(kept).filter(v => v === c).length;
@@ -740,6 +783,7 @@ export default class Spaces extends View {
       changed = true;
     }
     if (changed) setShared("space.colors", kept);
+    this.colors = kept;
     const newKey = keys().find((b) => b.section === "global" && b.action === "space.new")?.keys;
     return v_flex().id("spaces-root").size_full().min_h(0).bg(t.chrome).text_size(13)
       // Esc puts a dragged row back (the sidebar holds the keyboard only while one is dragged).
@@ -761,6 +805,6 @@ export default class Spaces extends View {
           if (this.hovered !== null) this.hoverRow(this.hovered, false, cx);
           if (this.pressed !== null) { this.endDrag(); cx.notify(); }
         })
-        .children(this.grouped(t, collapsed)));
+        .children(this.grouped(t, collapsed, sp, ps)));
   }
 }

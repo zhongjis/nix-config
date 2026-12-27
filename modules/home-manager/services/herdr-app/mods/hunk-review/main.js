@@ -1,6 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
 import { spaces, panes, focused, exec, hc, watchFolder, theme, run, terminals, agents, notify, checking, nextCommand, props, openOverlay, closeOverlay, shared, setShared } from "herdr";
+import { script } from "./script.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {import("gpui-kit").AsyncContext} AsyncContext */
@@ -13,13 +14,48 @@ import { spaces, panes, focused, exec, hc, watchFolder, theme, run, terminals, a
 /** @typedef {{ sha: string, short: string, subject: string }} Commit */
 
 const BADGE = "hunk-review.badge";
+// How often the repo is asked again, for what the watch can't see (ms).
+const POLL = 10000;
+// Watched changes come in bursts: at most one look this often (ms).
+const SETTLE = 1000;
 const MOD = "hunk-review";
 
 // Read-only Git commands: a refreshed index or fsmonitor cookie would trigger our own watch.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
-const DIFF = ["--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
-const countFiles = (/** @type {string} */ out) => out.split("\0").filter(Boolean).length;
-const value = (/** @type {{ code: number, stdout: string }} */ result) => result.code === 0 ? result.stdout.trim() : null;
+// Everything the badge says about a checkout, asked in one process: each launch from here forks the whole app, so a
+// dozen Git calls cost far more than the Git work. Arguments: a `common branch base` triple per open PR, the preferred
+// ones first; the first that is this checkout's branch is its PR. Answers NUL-ended fields, in the order of `repoFacts`.
+const FACTS = `
+g() { git ${READ.join(" ")} "$@" 2>/dev/null; }
+say() { printf '%s\\0' "$1"; }
+files() { g "$@" -z | tr -dc '\\000' | wc -c; }
+merge() { [ -n "$head" ] && [ -n "$1" ] && g merge-base HEAD "$1"; }
+ahead() { if [ -n "$1" ]; then g rev-list --count "$1..HEAD"; else echo 0; fi; }
+changed() { files diff "$1" --no-ext-diff --no-textconv --no-color --no-renames --name-only; }
+root=$(g rev-parse --show-toplevel) && [ -n "$root" ] && cd "$root" || exit 1
+head=$(g rev-parse --verify --quiet HEAD)
+branch=$(g symbolic-ref --quiet --short HEAD)
+upstream=$(g rev-parse --abbrev-ref --symbolic-full-name '@{upstream}') || upstream=
+common=$(g rev-parse --path-format=absolute --git-common-dir)
+base=$(g symbolic-ref --quiet --short refs/remotes/origin/HEAD)
+for ref in origin/main origin/master; do
+  [ -z "$base" ] && g rev-parse --verify --quiet "refs/remotes/$ref" >/dev/null && base=$ref
+done
+pull= prBase=$base n=0
+while [ $# -gt 0 ]; do
+  if [ "$1" = "$common" ] && [ "$2" = "$branch" ]; then pull=$n; [ -n "$3" ] && prBase=origin/$3; break; fi
+  shift 3; n=$((n + 1))
+done
+branchMerge=$(merge "$base")
+upMerge=$(merge "$upstream")
+pullMerge=
+if [ -n "$pull" ]; then if [ "$prBase" = "$base" ]; then pullMerge=$branchMerge; else pullMerge=$(merge "$prBase"); fi; fi
+say "$root"; say "$head"; say "$common"; say "$(g rev-parse --absolute-git-dir)"; say "$base"; say "$pull"; say "$prBase"
+say "$branchMerge"; say "$upMerge"; say "$pullMerge"
+say "$(ahead "$branchMerge")"; say "$(ahead "$upMerge")"
+say "$(files status --porcelain=v1 --no-renames --untracked-files=all)"; say "$(changed --cached)"
+say "$(if [ -n "$pullMerge" ]; then changed "$pullMerge"; else echo 0; fi)"
+`;
 
 function location() {
   const space = spaces().find((s) => s.active), f = focused();
@@ -36,43 +72,32 @@ const key = () => JSON.stringify(location());
 async function repoFacts(loc) {
   const { cwd, on } = loc;
   if (!cwd) return null;
-  const root = value(await exec("git", [...READ, "rev-parse", "--show-toplevel"], { cwd, on }));
-  if (!root) return null;
-  const git = (/** @type {string[]} */ args) => exec("git", [...READ, ...args], { cwd: root, on });
-  const [head, branch, upstream, originHead, common, status] = (await Promise.all([
-    git(["rev-parse", "--verify", "--quiet", "HEAD"]),
-    git(["symbolic-ref", "--quiet", "--short", "HEAD"]),
-    git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]),
-    git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]),
-    git(["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-    git(["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"]),
-  ])).map(value);
-  let base = originHead;
-  for (const ref of ["origin/main", "origin/master"]) {
-    if (base) break;
-    if (value(await git(["rev-parse", "--verify", "--quiet", `refs/remotes/${ref}`]))) base = ref;
-  }
   /** @type {Record<string, Pull[]>} */
-  const prs = /** @type {Record<string, Pull[]>} */ (shared("panda-spaces.prs") ?? {});
-  const pull = on ? undefined : Object.entries(prs).flatMap(([repo, entries]) =>
-    entries.filter((pr) => pr.common === common && pr.branch === branch).map((pr) => ({ ...pr, repo })))
-    .sort((a, b) => Number(b.mine) - Number(a.mine))[0];
-  const prBase = pull?.base ? `origin/${pull.base}` : base;
-  const mergeBase = async (/** @type {string | null} */ ref) => head && ref ? value(await git(["merge-base", "HEAD", ref])) : null;
-  const [branchMerge, upMerge, prMerge] = await Promise.all([mergeBase(base), mergeBase(upstream), pull && prBase !== base ? mergeBase(prBase) : null]);
-  const pullMerge = pull ? (prBase === base ? branchMerge : prMerge) : null;
-  const commitsAhead = async (/** @type {string | null} */ merge) => merge ? Number(value(await git(["rev-list", "--count", `${merge}..HEAD`])) ?? 0) : 0;
-  const diffCount = async (/** @type {string} */ ref) => countFiles((await git(["diff", ref, ...DIFF, "--name-only", "-z"])).stdout);
-  const [ahead, unpushed, staged, pr] = await Promise.all([
-    commitsAhead(branchMerge), commitsAhead(upMerge), diffCount("--cached"), pullMerge ? diffCount(pullMerge) : 0,
-  ]);
-  const files = countFiles(status ?? "");
+  const prs = /** @type {Record<string, Pull[]>} */ (on ? {} : shared("panda-spaces.prs") ?? {});
+  const pulls = Object.entries(prs).flatMap(([repo, entries]) => entries.map((pr) => ({ ...pr, repo })))
+    .sort((a, b) => Number(b.mine) - Number(a.mine));
+  const r = await script(FACTS, pulls.flatMap((pr) => [pr.common, pr.branch, pr.base ?? ""]), { cwd, on });
+  if (r.code !== 0) return null;
+  const said = r.stdout.split("\0"), text = () => said.shift() || null, count = () => Number(text() ?? 0);
+  const root = text(), head = text(), common = text(), gitDir = text(), base = text(), at = text(), prBase = text();
+  const branchMerge = text(), upMerge = text(), pullMerge = text();
+  const ahead = count(), unpushed = count(), files = count(), staged = count(), pr = count();
+  if (!root) return null;
+  const pull = at === null ? undefined : pulls[Number(at)];
   const host = pull?.repo.split("/").length === 3 ? pull.repo.split("/")[0] : "github.com";
   const prArgs = pull && (host === "github.com" || host.endsWith(".ghe.com"))
     ? ["gh", "pr", String(pull.number), "--repo", `${host === "github.com" && pull.repo.split("/").length === 2 ? "github.com/" : ""}${pull.repo}`]
     : pullMerge ? ["diff", pullMerge, "--watch"] : null;
-  return { root, head, base, ahead, files, branchMerge, upMerge, prArgs, prNumber: pull?.number, prBase: pull ? prBase : null,
+  return { root, common, gitDir, head, base, ahead, files, branchMerge, upMerge, prArgs, prNumber: pull?.number, prBase: pull ? prBase : null,
     scopes: { working: files, staged, unpushed, branch: ahead, pr } };
+}
+
+/** Whether a changed path in a repo's common Git folder says something about this checkout: other worktrees' own files
+ * don't, nor, for a linked worktree, the main checkout's. @param {string} path @param {string} common @param {string} gitDir */
+export function concerns(path, common, gitDir) {
+  if (path === gitDir || path.startsWith(`${gitDir}/`) && !path.startsWith(`${gitDir}/worktrees/`)) return true;
+  if (path !== common && !path.startsWith(`${common}/`)) return true;
+  return /^(|refs(\/.*)?|packed-refs|config)$/.test(path.slice(common.length + 1));
 }
 
 // Every live hunk in a Herdr tab, whoever started it: run directly, or in a shell.
@@ -128,16 +153,19 @@ export default class HunkReview extends View {
     /** @type {Set<string>} */ this.sending = new Set();
     /** @type {Awaited<ReturnType<typeof repoFacts>>} */ this.repo = null;
     /** @type {string | null} */ this.context = null;
-    /** @type {string | null} */ this.watched = null;
+    /** The folders watched now. @type {Set<string>} */ this.watching = new Set();
     /** @type {string | null} */ this.overlay = null;
     this.sequence = 0;
     this.loading = false;
     this.dirty = false;
     this.polling = false;
+    this.live = false;
+    this.askedAt = 0;
     this.refresh(cx);
-    cx.timer.every(10000, (cx) => this.refresh(cx));
-    // hunk drops its notes the instant it quits, so poll fast while one is live.
-    cx.timer.every(250, (cx) => this.tick(cx));
+    cx.timer.every(POLL, (cx) => this.refresh(cx));
+    // hunk drops its notes the instant it quits, so poll fast while one is live. The rest of tick() follows the panes,
+    // agents and terminals, whose changes rerun render.
+    cx.timer.every(250, (cx) => { if (this.live) this.tick(cx); });
     cx.spawn(async (cx) => { for (;;) await this.command(await nextCommand(), cx); });
   }
 
@@ -147,14 +175,14 @@ export default class HunkReview extends View {
     const loc = location(), context = JSON.stringify(loc);
     if (context !== this.context) { this.context = context; this.repo = null; this.publish(); }
     this.loading = true; this.dirty = false;
+    this.askedAt = Date.now();
     cx.spawn(async (cx) => {
       try {
         const repo = await repoFacts(loc);
         if (key() !== context) return;
         this.repo = repo;
         this.publish();
-        if (!loc.on && repo) this.watch(repo.root, cx);
-        else this.watched = null;
+        this.watch(loc.on ? null : repo, cx);
       } catch {
         // A machine can disconnect during its Git reads. Retry on the timer.
       } finally {
@@ -164,18 +192,31 @@ export default class HunkReview extends View {
     });
   }
 
-  /** @param {string} root @param {AsyncContext} cx */
-  watch(root, cx) {
-    if (this.watched === root) return;
+  /** Watches the checkout and, for a linked worktree, the repo's Git folder outside it. A folder that can't be watched
+   * leaves the set empty, and the next look tries again. @param {Awaited<ReturnType<typeof repoFacts>>} repo @param {AsyncContext} cx */
+  watch(repo, cx) {
+    const { root = null, common = "", gitDir = "" } = repo ?? {};
+    if (this.watched === root) { if (!root || this.watching.size) return; }
     this.watched = root;
-    cx.spawn(async (cx) => {
+    if (!root) { this.watching = new Set(); return; }
+    const watching = this.watching = new Set([root, ...(common.startsWith(`${root}/`) ? [] : [common])]);
+    for (const folder of watching) cx.spawn(async (cx) => {
       try {
-        while (this.watched === root) {
-          await watchFolder(root);
-          if (this.watched === root) this.refresh(cx);
+        while (this.watching === watching && watching.size) {
+          const paths = await watchFolder(folder);
+          if (this.watching === watching && paths.some((p) => concerns(p, common, gitDir))) this.changed(cx);
         }
-      } catch { if (this.watched === root) this.watched = null; }
+      } catch { if (this.watching === watching) watching.clear(); }
     });
+  }
+
+  /** The first change of a burst shows at once, the rest together. @param {AsyncContext} cx */
+  changed(cx) {
+    if (this.waiting) return;
+    const wait = Math.max(0, this.askedAt + SETTLE - Date.now());
+    if (!wait) { this.refresh(cx); return; }
+    this.waiting = true;
+    cx.timer.after(wait, (cx) => { this.waiting = false; this.refresh(cx); });
   }
 
   badge() {
@@ -281,10 +322,17 @@ export default class HunkReview extends View {
 
   /** Follows every live hunk; keeps its last notes, since hunk forgets them as it quits. @param {import("gpui-kit").AsyncContext} cx */
   tick(cx) {
-    const seen = agents().find((a) => a.address === focused()?.terminal);
+    const f = focused(), seen = f?.terminal && agents().find((a) => a.address === f.terminal);
     if (seen) this.lastAgent[seen.tab] = seen.address;
-    if (key() !== this.context) this.refresh(cx);
-    const live = liveHunks(), ids = new Set(live.map((h) => h.address));
+    // The place only moves with the focus (a cd in the pane included): the rest is read when that did.
+    const at = JSON.stringify(f);
+    if (at !== this.focus || at === "null") {
+      this.focus = at;
+      if (key() !== this.context) this.refresh(cx);
+    }
+    const live = liveHunks();
+    this.live = live.length > 0;
+    const ids = new Set(live.map((h) => h.address));
     for (const review of Object.values(this.reviews)) {
       if (ids.has(review.address)) continue;
       delete this.reviews[review.address];
@@ -367,9 +415,11 @@ export default class HunkReview extends View {
     return { list, agent };
   }
 
-  render() {
+  /** @param {Context} cx */
+  render(cx) {
     if (this.popup === "menu" || this.popup === "commits") return this.menu();
     if (this.popup === "draft") return this.sheet();
+    if (!checking()) this.tick(cx);
     return div();
   }
 

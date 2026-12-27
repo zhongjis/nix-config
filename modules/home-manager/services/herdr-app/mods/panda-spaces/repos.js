@@ -17,6 +17,7 @@ export class Repositories {
     cx.spawn(async cx => {
       const [on, common] = JSON.parse(g.repo);
       group.at = Date.now() + 60000;
+      const seen = () => JSON.stringify([group.worktrees, group.github, this.prs[group.github]?.list]), was = seen();
       try {
         // From the git common dir: it lasts as long as the repo, where a space's folder can be a removed worktree.
         const result = await exec("git", ["-c", "core.quotePath=false", "worktree", "list", "--porcelain"], { cwd: common, on });
@@ -50,7 +51,7 @@ export class Repositories {
         } catch { cache.at = Date.now() + 300000; }
         finally { cache.busy = false; }
       } catch { group.at = Date.now() + 300000; }
-      finally { group.busy = false; cx.notify(); }
+      finally { group.busy = false; if (seen() !== was) cx.notify(); }
     });
   }
 

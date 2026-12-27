@@ -69,7 +69,7 @@ async function harness(cwd) {
     spaces: () => [{ id: w.space, folder: w.cwd, machine: w.on, active: true, tabs: [{ id: w.tab, active: true }] }],
     focused: () => ({ tab: w.tab, cwd: w.cwd, terminal: w.agents[0]?.address }),
     checking: () => false, props: () => w.props, shared: (key) => states.get(key), setShared: (key, v) => states.set(key, v),
-    watchFolder: () => new Promise(() => {}), nextCommand: () => new Promise(() => {}),
+    watchFolder: (dir) => { (w.watched ??= []).push(dir); return new Promise(() => {}); }, nextCommand: () => new Promise(() => {}),
     openOverlay(spec) { overlays.push(spec); }, closeOverlay() {}, notify() {},
     run(name, args) {
       runs.push([name, args]);
@@ -77,6 +77,7 @@ async function harness(cwd) {
     },
     async exec(name, args, options) {
       calls.push([name, [...args], options?.on]);
+      if (name === "sh" && w.noShell) throw new Error("no such program");
       if (name === "hunk") return { code: 0, stdout: JSON.stringify({ sessions: w.sessions }) };
       // Git is real; a remote machine uses this same fixture instead of a live connection.
       try { return { code: 0, stdout: execFileSync(name, args, { cwd: options.cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) }; }
@@ -91,6 +92,7 @@ async function harness(cwd) {
   const modules = { herdr: synth(herdr), "gpui-kit": synth({ View: class {}, div: element, svg: element, image: element }),
     "gpui-base": synth({ h_flex: element, v_flex: element, Popover: { new: element } }) };
   const main = new vm.SourceTextModule(await readFile(new URL("../mods/hunk-review/main.js", import.meta.url), "utf8"), { context });
+  modules["./script.js"] = new vm.SourceTextModule(await readFile(new URL("../mods/shared/script.js", import.meta.url), "utf8"), { context });
   await main.link((name) => modules[name]);
   await main.evaluate();
   const Review = main.namespace.default;
@@ -110,6 +112,7 @@ async function harness(cwd) {
       popup.init({}, cx);
       return popup.render(cx);
     },
+    concerns: main.namespace.concerns,
     launch: () => [...runs.filter(([n]) => n === "terminal.open").at(-1)[1].argv],
   };
 }
@@ -221,13 +224,35 @@ test("a count toggles its hunk: clicked again it quits; another scope swaps; oth
   ];
   // Hunk holds the focus now: a new place, so the cached repo facts don't apply.
   app.w.cwd = `${cwd}/`;
-  const gitBefore = app.calls.filter(([name]) => name === "git").length;
+  const before = app.calls.length;
   await app.command("working");
   assert.equal(opens(), 1, "clicked again: no second hunk");
   assert.deepEqual(quits(), ["h1:q"], "the open one quits as the person would");
-  assert.equal(app.calls.filter(([name]) => name === "git").length, gitBefore, "closing waits on no git");
+  assert.equal(app.calls.length, before, "closing waits on no process");
   await app.command("staged");
   assert.equal(opens(), 2, "another scope opens");
   assert.deepEqual(quits(), ["h1:q", "h1:q"], "after the open one quits");
   assert.deepEqual(app.launch(), ["hunk", "diff", "--staged", "--watch"]);
+});
+
+test("a look at the repo is one process, and a linked worktree's Git folder is watched too", async (t) => {
+  const { cwd } = await fixture(t), app = await harness(cwd), linked = join(cwd, "linked");
+  execFileSync("git", ["worktree", "add", "--detach", linked], { cwd, stdio: "ignore" });
+  app.calls.length = 0; app.w.watched = [];
+  app.w.cwd = linked;
+  await app.refresh();
+  assert.equal(app.calls.length, 1);
+  const badge = plain(app.states.get("hunk-review.badge"));
+  app.w.noShell = true;
+  app.states.delete("hunk-review.badge");
+  await app.refresh();
+  assert.deepEqual(plain(app.states.get("hunk-review.badge")), badge, "Git's own shell answers the same where there is no sh");
+  app.w.noShell = false;
+  assert.deepEqual(app.w.watched, [linked, join(cwd, ".git")]);
+  assert.equal(app.states.get("hunk-review.badge").scopes.working, 0);
+  const git = join(cwd, ".git"), own = join(git, "worktrees/linked");
+  for (const path of [git, join(own, "index"), join(git, "refs/heads/topic"), join(git, "packed-refs"), join(linked, "file")]) assert.ok(app.concerns(path, git, own), path);
+  for (const path of [join(git, "index"), join(git, "HEAD"), join(git, "worktrees/other/index")]) assert.ok(!app.concerns(path, git, own), path);
+  assert.ok(app.concerns(join(git, "index"), git, git));
+  assert.ok(!app.concerns(join(git, "worktrees/other/HEAD"), git, git));
 });

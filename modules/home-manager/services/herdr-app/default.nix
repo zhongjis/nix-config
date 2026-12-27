@@ -246,12 +246,12 @@ in {
       panda-chrome = ./mods/panda-chrome;
       panda-toast = ./mods/panda-toast;
       # Floating: counts per review scope for panda-tabs' badge, opens them in hunk beside the agent, sends hunk notes to the tab's agent.
-      hunk-review = ./mods/hunk-review;
+      hunk-review = "${./mods}/hunk-review";
       # herdr.dev/mods/herdrdev/tmux-prefix
       tmux-prefix = ./mods/tmux-prefix;
       # Vendored and customized (not pinned); upstream LICENSE kept in each folder.
       # github.com/cybertron288/herdr-mods filetree with ChmaraX/herdr-nvim's vendored controller.
-      filetree = ./mods/filetree;
+      filetree = "${./mods}/filetree";
       # github.com/cybertron288/herdr-mods file-icons; filetree reads its icons/.
       file-icons = ./mods/file-icons;
       # github.com/jjangsky/herdr-pr-flow, fed by panda-spaces' PR list.
