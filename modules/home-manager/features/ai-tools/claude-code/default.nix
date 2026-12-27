@@ -28,26 +28,17 @@
     })
     commonInstructions);
 
-  # Claude Code's Bash tool never runs a shell's direnv hook, so load the
-  # allowed .envrc environment into CLAUDE_ENV_FILE on session start, on cd,
-  # and when .envrc changes. direnv keeps refusing unallowed .envrc files.
-  direnvHook = pkgs.writeShellScript "claude-direnv-hook" ''
-    [ -n "''${CLAUDE_ENV_FILE:-}" ] || exit 0
-    dir=$(${lib.getExe pkgs.jq} -r '.new_cwd // .cwd // empty')
-    [ -n "$dir" ] && cd "$dir" || exit 0
-    direnv export bash >> "$CLAUDE_ENV_FILE" 2>/dev/null || true
-  '';
-  direnvHookEntry = matcher:
-    {
-      hooks = [
-        {
-          type = "command";
-          command = "${direnvHook}";
-          timeout = 120;
-        }
-      ];
-    }
-    // lib.optionalAttrs (matcher != null) {inherit matcher;};
+  # Official direnv recipe: https://code.claude.com/docs/en/hooks-guide
+  # Overwrite the file, and skip `compact`: appended copies pile up until the
+  # shell exceeds the kernel's argument limit and cannot start.
+  direnvHookEntry = {
+    hooks = [
+      {
+        type = "command";
+        command = ''direnv export bash > "$CLAUDE_ENV_FILE"'';
+      }
+    ];
+  };
   # Route Claude Code through the local CLIProxyAPI; the proxy owns upstream credentials.
   cliproxyapiEnabled =
     currentSystemName
@@ -61,9 +52,9 @@
   settingsFilter = ''.permissions.defaultMode = "bypassPermissions" | .attribution = false | ${proxyFilter}'';
 
   direnvHooks = {
-    SessionStart = direnvHookEntry null;
-    CwdChanged = direnvHookEntry null;
-    FileChanged = direnvHookEntry ".envrc";
+    SessionStart = direnvHookEntry // {matcher = "startup|resume|clear|fork";};
+    CwdChanged = direnvHookEntry;
+    FileChanged = direnvHookEntry // {matcher = ".envrc";};
   };
 in {
   config = lib.mkIf (aiCfg.enable && aiCfg.claude-code.enable) {
@@ -113,7 +104,7 @@ in {
         temporary=$(mktemp "$settings.XXXXXX")
         trap 'rm -f "$temporary"' EXIT
         ${lib.getExe pkgs.jq} --argjson add ${lib.escapeShellArg (builtins.toJSON direnvHooks)} '
-          def isDirenv: any((.hooks // [])[]; (.command? // "") | type == "string" and endswith("-claude-direnv-hook"));
+          def isDirenv: any((.hooks // [])[]; (.command? // "") | type == "string" and (endswith("-claude-direnv-hook") or startswith("direnv export bash ")));
           reduce ($add | to_entries[]) as $e (.;
             .hooks[$e.key] = (((.hooks[$e.key] // []) | map(select(isDirenv | not))) + [$e.value]))
         ' "$settings" > "$temporary"
