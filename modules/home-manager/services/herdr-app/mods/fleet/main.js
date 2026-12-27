@@ -27,7 +27,7 @@ import { agentWord, took, ago, turnWord, reasonWord } from "./words.js";
 import { Clock } from "./clock.js";
 import { sourceLabel } from "./tasks.js";
 import { hostOf, ownerOf } from "./tree.js";
-import { beadsDir, loadSession, liveHold, statusMs } from "./bd.js";
+import { beadsDir, fleetMark, loadSession, liveHold, statusMs } from "./bd.js";
 import { revive } from "./revive.js";
 import {
   buildRoots, descendants, isSolo, sessionView, slotsOf, prFor, prNumber, newestLine, timelineOf, pulsesOf,
@@ -160,7 +160,7 @@ export default class Fleet extends View {
     cx.timer.every(POLL, (cx) => {
       if (!window()?.visible || !this.isShown()) return;
       if (isExpanded(layout())) this.wide.refresh(cx);
-      else if (this.mode === "live" && this.orchAddr) this.loadSession(cx, this.orchAddr);
+      else if (this.mode === "live" && this.orchAddr) this.loadSession(cx, this.orchAddr, true);
     });
     cx.spawn(async (cx) => {
       for (;;) {
@@ -190,8 +190,9 @@ export default class Fleet extends View {
 
   // The drawn orchestrator's newest open epic and its tasks, with the login shell's BEADS_DIR (older open epics are
   // only counted). On failure the cards keep what they had and the header says why. One read per address at a time.
-  // Called from timers and tasks only, never from render.
-  loadSession(cx, address) {
+  // Called from timers and tasks only, never from render. A `poll` reads the beads only when the database changed since
+  // the last poll's read (no mark, an older bd: always).
+  loadSession(cx, address, poll = false) {
     const owner = ownerOf(coreTerminals(), address);
     if (this.loading.has(owner) || checking()) return;
     this.loading.add(owner);
@@ -201,8 +202,9 @@ export default class Fleet extends View {
       const before = this.data.get(owner);
       try {
         if (this.beadsDir === null) this.beadsDir = await beadsDir();
-        const { session, extra } = await loadSession(owner, this.beadsDir);
-        this.data.set(owner, { session, extra, error: null, at: Date.now(), startedAt });
+        const mark = poll ? await fleetMark(this.beadsDir) : null;
+        const { session, extra } = mark && mark === before?.mark && !before.error ? before : await loadSession(owner, this.beadsDir);
+        this.data.set(owner, { session, extra, mark, error: null, at: Date.now(), startedAt });
       } catch (e) {
         this.data.set(owner, { session: before?.session ?? null, extra: before?.extra ?? 0, at: before?.at ?? 0,
           error: e instanceof Error ? e.message : String(e) });
