@@ -293,16 +293,27 @@ test("orchestrator summaries are read while the window shows, published when the
   assert.equal(f.shared["orch.summary"].O, undefined);
 });
 
-test("the Working cards precede the free space, with branch, activity and completion in order", () => {
+test("Working stays in the bottom shelves whether folded or expanded", () => {
+  const f = fixture();
+  f.add("W", "working");
+  for (const open of [false, true]) {
+    f.mod.workOpen = open;
+    f.render();
+    const list = find(f.tree, "focus-list").items;
+    assert.deepEqual(list.slice(-2).map((item) => item.key), ["active-rest", "shelves"]);
+    const shelves = list.at(-1);
+    assert.equal(shelves.items[0]?.key, "working-header");
+    assert.equal(Boolean(find(shelves, "card-W")), open);
+  }
+});
+
+test("Working cards show branch, activity and completion in order", () => {
   const f = fixture({}, { "orch.summary": { O: { text: "2 PRs ready · 3/8 done", activity: "2 PRs ready", progress: "3/8 done" } } });
   orchestrator(f);
   f.panes.push({ pane: "p-O", branch: "feature/long-branch-name" });
   for (const px of [238, 268]) {
     f.env.layout = () => ({ id: "sidebar", size: { px } });
     f.render();
-    const list = find(f.tree, "focus-list").items.map((item) => item.key);
-    assert.ok(list.indexOf("working-shelf") < list.indexOf("active-rest"));
-    assert.ok(list.indexOf("active-rest") < list.indexOf("shelves"));
     assert.deepEqual(texts(find(f.tree, "sub-O")), ["feature/long-branch-name", "2 PRs ready", "3/8 done"]);
     f.click(f.tree, "subs-O");
     assert.equal(f.overlays.at(-1).props.parent, "O");

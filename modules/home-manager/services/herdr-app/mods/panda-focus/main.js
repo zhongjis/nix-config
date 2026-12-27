@@ -1627,14 +1627,14 @@ export default class Focus extends View {
       .tooltip(`${stuckWork} need${stuckWork > 1 ? "" : "s"} attention`).accessibility_label(`${stuckWork} need attention`)
       .child(div().size(14).flex_none().rounded(4).bg(tint(t.blocked, 0.15, t.hover)).text_size(12).font_bold().flex().items_center().justify_center().child("!"))
       .child(String(stuckWork));
-    const workingShelf = work.length > 0 && v_flex().id("working-shelf").flex_none().pt(4)
-      .child(shelf("working-header", "Working", work.length, this.workOpen, () => {
-        this.workOpen = !this.workOpen;
-        localStorage.setItem("working-open", String(this.workOpen));
-      }, stuckChip).on_mouse_move((_e, cx) => aim(null, cx)))
-      .children(lane("working", busyRows, (a) => card(a), 2));
     // The first shelf takes the free space above it, so both sit at the bottom.
-    const shelves = v_flex().id("shelves").flex_none()
+    const shelves = v_flex().id("shelves").pt(12).flex_none()
+      .when(work.length > 0, (el) => el
+        .child(shelf("working-header", "Working", work.length, this.workOpen, () => {
+          this.workOpen = !this.workOpen;
+          localStorage.setItem("working-open", String(this.workOpen));
+        }, stuckChip).on_mouse_move((_e, cx) => aim(null, cx)))
+        .child(v_flex().children(lane("working", busyRows, (a) => card(a), 2))))
       // T3's Snoozed shelf, between Working and Settled; nothing drops into it (a snooze needs a wake time).
       .when(nap.length > 0, (el) => el
         .child(shelf("snoozed-header", "Snoozed", nap.length, this.napOpen, () => {
@@ -1757,7 +1757,6 @@ export default class Focus extends View {
         .children(lane("active", out, (a) => card(a), 2))
         .when(out.length === 0 && !dragging, (el) => el.child(div().px(10).py(8).text_size(12).text_color(t.muted)
           .child(every.length ? "Nothing needs you." : "No agent status yet. Agents show up here when they report their status.")))
-        .when(Boolean(workingShelf), (el) => el.child(workingShelf))
         // While dragging, Settled shows even empty: it's where a drop settles.
         // The free space above the shelves pushes them to the bottom; a drag over it lands in Active, as T3's
         // nearest-row drop does.
