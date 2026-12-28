@@ -36,11 +36,11 @@ in {
     })
     {
       # Grok edits config.toml itself. Track managed servers across profile changes.
-      home.activation.mergeGrokMcp = lib.hm.dag.entryAfter ["linkGeneration"] ''
+      home.activation.mergeGrokConfig = lib.hm.dag.entryAfter ["linkGeneration"] ''
         grok_old="''${oldGenPath:-}/home-files/.grok/hm-mcp.json"
         grok_new="$newGenPath/home-files/.grok/hm-mcp.json"
         if [[ -f "$grok_new" || ( -f "$grok_old" && -f "$HOME/.grok/config.toml" ) ]]; then
-          run ${python}/bin/python ${./merge-mcp.py} "$HOME/.grok/config.toml" "$grok_old" "$grok_new"
+          run ${python}/bin/python ${./merge-config.py} "$HOME/.grok/config.toml" "$grok_old" "$grok_new"
         fi
       '';
     }

@@ -157,22 +157,30 @@ in {
       manifest="$newGenPath/home-files/.grok/hm-mcp.json"
       mkdir -p "$dir" "$(dirname "$manifest")"
       merge() {
-        ${defaultPersonal.home.activation.mergeGrokMcp.data}
+        ${defaultPersonal.home.activation.mergeGrokConfig.data}
       }
       echo '{"example":{"command":"demo"}}' > "$manifest"
       merge
       grep -F 'permission_mode = "always-approve"' "$dir/config.toml"
+      grep -F 'screen_mode = "fullscreen"' "$dir/config.toml"
+      grep -F 'shortcut_hints = "minimal"' "$dir/config.toml"
+      grep -F 'follow_up_behavior = "steer"' "$dir/config.toml"
+      grep -A1 -F '[memory_v2]' "$dir/config.toml" | grep -F 'enabled = false'
+      grep -F 'telemetry = "off"' "$dir/config.toml"
+      grep -F 'error_reporting = false' "$dir/config.toml"
       grep -F '[compat.claude]' "$dir/config.toml"
       grep -F 'rules = false' "$dir/config.toml"
       oldGenPath="$TMPDIR/old"
       mkdir -p "$oldGenPath/home-files/.grok"
       mv "$manifest" "$oldGenPath/home-files/.grok/"
       echo '{"icm":{"command":"icm"}}' > "$manifest"
-      sed -i 's/always-approve/ask/' "$dir/config.toml"
+      sed -i 's/always-approve/ask/; /\[folder_trust\]/,+1s/enabled = false/enabled = true/; s/"steer"/"queue"/' "$dir/config.toml"
       echo '[mcp_servers.local]' >> "$dir/config.toml"
       echo 'command = "local"' >> "$dir/config.toml"
       merge
-      grep -F 'permission_mode = "ask"' "$dir/config.toml"
+      grep -F 'permission_mode = "always-approve"' "$dir/config.toml"
+      grep -A1 -F '[folder_trust]' "$dir/config.toml" | grep -F 'enabled = false'
+      grep -F 'follow_up_behavior = "queue"' "$dir/config.toml"
       grep -F '[mcp_servers.local]' "$dir/config.toml"
       grep -F '[mcp_servers.icm]' "$dir/config.toml"
       if grep -F 'example' "$dir/config.toml"; then exit 1; fi

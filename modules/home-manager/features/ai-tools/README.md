@@ -38,7 +38,8 @@ ai-tools/
 
 Run `grok` from the `llm-agents` package. Personal profiles enable it by default. Set `myHomeManager.ai-tools.grok.enable` to override.
 Home Manager links profile skills and instructions under `~/.grok/` and merges shared MCP servers and ICM into the writable `config.toml`.
-New configurations start with `ui.permission_mode = "always-approve"`, which lets Grok run tools without prompting. An explicit mode in `config.toml` takes precedence.
+Each activation enforces `ui.permission_mode = "always-approve"` and `folder_trust.enabled = false`. Grok can run tools and load project hooks, MCP and LSP servers, instructions, and skills without prompting, even in unfamiliar repositories.
+Home Manager defaults to fullscreen, minimal shortcut hints, and steering during a turn. It disables native memory, telemetry, and error reporting by default. Explicit preferences for these six settings survive activation.
 To avoid duplicate instructions and tool registrations, the module defaults Claude rule, skill, hook, and MCP imports to off. Override individual imports in `[compat.claude]`.
 Grok also discovers existing Cursor skills and servers. Home Manager leaves `~/.cursor/` untouched.
 

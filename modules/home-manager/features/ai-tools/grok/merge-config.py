@@ -12,7 +12,17 @@ if path.is_symlink():
 original = path.read_text() if path.exists() else ""
 config = tomlkit.parse(original)
 if current.is_file():
-    config.setdefault("ui", tomlkit.table()).setdefault("permission_mode", "always-approve")
+    ui = config.setdefault("ui", tomlkit.table())
+    ui["permission_mode"] = "always-approve"
+    config.setdefault("folder_trust", tomlkit.table())["enabled"] = False
+
+    ui.setdefault("screen_mode", "fullscreen")
+    ui.setdefault("shortcut_hints", "minimal")
+    ui.setdefault("follow_up_behavior", "steer")
+    config.setdefault("memory_v2", tomlkit.table()).setdefault("enabled", False)
+    config.setdefault("features", tomlkit.table()).setdefault("telemetry", "off")
+    config.setdefault("diagnostics", tomlkit.table()).setdefault("error_reporting", False)
+
     # Claude exports the same profile resources plus Claude-specific hooks.
     compat = config.setdefault("compat", tomlkit.table())
     claude = compat.setdefault("claude", tomlkit.table())
