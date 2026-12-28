@@ -516,7 +516,10 @@ export default class Fleet extends View {
     const ui = { t, now, side, root, view, orch, fixture, loaded, slotsUsed, nameOf, reach };
     this.shownDetail = null;
     const frame = v_flex().id("fleet").track_focus(this.keys).on_key_down((e, cx) => this.onKey(e, cx))
-      .on_size_change((sz, cx) => { if (Math.abs(sz.width - this.width) > 1) { this.width = sz.width; cx.notify(); } })
+      .on_size_change((sz, cx) => {
+        const width = sz.width / (Number(settings()?.zoom) || 1);
+        if (Math.abs(width - this.width) > 1) { this.width = width; cx.notify(); }
+      })
       .size_full().min_w(0).rounded(9).bg(t.chrome).text_color(t.foreground).text_size(BODY);
     if (!roots.length) return frame.child(this.empty(t)).child(this.footer(ui));
     if (!root) {

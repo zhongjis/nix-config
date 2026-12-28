@@ -24,6 +24,7 @@ function element() {
         if (key === "when") { if (args[0]) args[1](proxy); } else if (key === "child") node.items.push(args[0]);
         else if (key === "children") node.items.push(...args[0]);
         else if (key === "id") node.key = args[0];
+        else if (key === "w") node.width = args[0];
         else if (key === "bg") node.fill = args[0];
         else if (key === "overflow_y_scrollbar" || key === "overflow_scrollbar" || key === "overflow_y_scroll") node.scrolls = true;
         else if (key === "max_h") node.maxH = args[0];
@@ -95,7 +96,7 @@ const herdr = {
   theme: () => ({ foreground: "#ffffff", background: "#000000", muted: "#aaaaaa", blocked: "#ff0000", accent: "#0000ff", working: "#00ff00",
     done: "#00aa00", border: "#333333", input: "#444444", raised: "#222222", surface: "#1e1e2e", canvas: "#111111", chrome: "#12132200", popover: "#111111",
     selected: "#222222", hover: "#333333", solid: "#ffffff", solid_foreground: "#000000", idle: "#888888", dim: "#666666", unknown: "#777777" }),
-  settings: () => ({ font_family: "Mono" }),
+  settings: () => ({ font_family: "Mono", zoom: w.zoom }),
   hc: async (args) => { w.hc.push(args); return { code: 0, stdout: "", stderr: "" }; },
   exec: async (cmd, args) => {
     const argv = cmd === "/usr/bin/env" ? args.slice(2) : args;
@@ -307,6 +308,20 @@ fleet.closeDetail();
   assert.equal(fleet.pendingOpen, null);
   fleet.closeDetail();
 }
+
+// GPUI reports zoomed sizes. The six stages must fit the card after padding, gutter and borders.
+for (const zoom of [1, 1.2, 1.5]) {
+  w.zoom = zoom;
+  for (const width of [448, 368]) {
+    render().handlers.on_size_change({ width: width * zoom }, cx);
+    const card = find(render(), "task-b2");
+    const strip = card.items.find((row) => texts(row).includes("Settled"));
+    const usedWidth = strip.items.reduce((sum, cell) => sum + cell.width, 0) + 5 * 3;
+    const room = width - 32 - 26 - 26;
+    assert.ok(usedWidth <= room && usedWidth > room - 6, `strip uses ${usedWidth} of ${room} px at zoom ${zoom}`);
+  }
+}
+w.zoom = 1;
 
 // Wide: the detail sits beside the tree; the worker on another tab gets Focus only.
 fleet.width = 900;
