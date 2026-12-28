@@ -27,6 +27,7 @@ in {
     ./codex
     ./copilot
     ./factory
+    ./grok
     ./omp
     ./opencode
     ./pi
@@ -38,6 +39,7 @@ in {
     codex.enable = lib.mkEnableOption "Codex configuration";
     copilot.enable = lib.mkEnableOption "GitHub Copilot CLI configuration";
     factory.enable = lib.mkEnableOption "Factory.ai configuration";
+    grok.enable = lib.mkEnableOption "Grok Build CLI configuration";
     omp.enable = lib.mkEnableOption "Oh My Pi configuration";
     opencode.enable = lib.mkEnableOption "OpenCode configuration";
     pi.enable = lib.mkEnableOption "Pi configuration";
@@ -48,6 +50,7 @@ in {
       agy.enable = lib.mkDefault (profile == "personal");
       claude-code.enable = lib.mkDefault (profile == "personal");
       codex.enable = lib.mkDefault (profile == "personal");
+      grok.enable = lib.mkDefault (profile == "personal");
       copilot.enable = lib.mkDefault (profile == "work");
       pi.enable = lib.mkDefault true;
     };

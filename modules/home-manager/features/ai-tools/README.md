@@ -11,7 +11,7 @@ For execution rules and contributor guidance, see `AGENTS.md`.
 The module has three layers:
 
 1. `common/` holds shared resources used across AI tools.
-2. Tool directories (`opencode/`, `claude-code/`, `factory/`, `omp/`, `codex/`, `pi/`) add tool-specific wiring or extensions.
+2. Tool directories (`opencode/`, `claude-code/`, `factory/`, `grok/`, `omp/`, `codex/`, `pi/`) add tool-specific wiring or extensions.
 3. Profile directories (`general/`, `work/`, `personal/`) choose which resources apply to each host via `myHomeManager.aiProfile`.
 
 Use the narrowest layer that fits: common when a skill should work everywhere, profile-specific when content belongs only to work or personal machines, and tool-specific only when the skill or config depends on one tool.
@@ -28,10 +28,19 @@ ai-tools/
 ├── opencode/                # OpenCode config, plugins, and agents
 ├── claude-code/             # Claude Code config, rules, skills
 ├── factory/                 # Factory skill and instruction symlinks
+├── grok/                    # Grok Build CLI, instructions, skills, and MCP servers
 ├── omp/                     # OMP-specific config and skill exports
 ├── codex/                   # Codex config
 └── pi/                      # Pi-family config and skill exports
 ```
+
+## Grok Build
+
+Run `grok` from the `llm-agents` package. Personal profiles enable it by default. Set `myHomeManager.ai-tools.grok.enable` to override.
+Home Manager links profile skills and instructions under `~/.grok/` and merges shared MCP servers and ICM into the writable `config.toml`.
+New configurations start with `ui.permission_mode = "always-approve"`, which lets Grok run tools without prompting. An explicit mode in `config.toml` takes precedence.
+To avoid duplicate instructions and tool registrations, the module defaults Claude rule, skill, hook, and MCP imports to off. Override individual imports in `[compat.claude]`.
+Grok also discovers existing Cursor skills and servers. Home Manager leaves `~/.cursor/` untouched.
 
 ## Profiles
 

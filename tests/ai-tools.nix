@@ -62,6 +62,7 @@
       claude-code.enable = true;
       copilot.enable = true;
       opencode.enable = true;
+      grok.enable = true;
       factory.enable = true;
       omp.enable = true;
     };
@@ -82,6 +83,7 @@
     myHomeManager.ai-tools = {
       enable = true;
       claude-code.enable = true;
+      grok.enable = true;
       copilot.enable = false;
     };
   };
@@ -91,6 +93,7 @@
     myHomeManager.ai-tools = {
       enable = true;
       agy.enable = false;
+      grok.enable = false;
       codex.enable = false;
       pi.enable = false;
     };
@@ -149,6 +152,34 @@ in {
         seed
         test "$(cat "$file")" = "$value"
       done
+      dir="$HOME/.grok"
+      newGenPath="$TMPDIR/new"
+      manifest="$newGenPath/home-files/.grok/hm-mcp.json"
+      mkdir -p "$dir" "$(dirname "$manifest")"
+      merge() {
+        ${defaultPersonal.home.activation.mergeGrokMcp.data}
+      }
+      echo '{"example":{"command":"demo"}}' > "$manifest"
+      merge
+      grep -F 'permission_mode = "always-approve"' "$dir/config.toml"
+      grep -F '[compat.claude]' "$dir/config.toml"
+      grep -F 'rules = false' "$dir/config.toml"
+      oldGenPath="$TMPDIR/old"
+      mkdir -p "$oldGenPath/home-files/.grok"
+      mv "$manifest" "$oldGenPath/home-files/.grok/"
+      echo '{"icm":{"command":"icm"}}' > "$manifest"
+      sed -i 's/always-approve/ask/' "$dir/config.toml"
+      echo '[mcp_servers.local]' >> "$dir/config.toml"
+      echo 'command = "local"' >> "$dir/config.toml"
+      merge
+      grep -F 'permission_mode = "ask"' "$dir/config.toml"
+      grep -F '[mcp_servers.local]' "$dir/config.toml"
+      grep -F '[mcp_servers.icm]' "$dir/config.toml"
+      if grep -F 'example' "$dir/config.toml"; then exit 1; fi
+      mv "$manifest" "$oldGenPath/home-files/.grok/"
+      merge
+      if grep -F '[mcp_servers.icm]' "$dir/config.toml"; then exit 1; fi
+      grep -F '[mcp_servers.local]' "$dir/config.toml"
       touch "$out"
     '';
 
@@ -289,6 +320,27 @@ in {
       autoMemoryVariable = false;
     };
   };
+  testOpenCodeIcmSource = {
+    expr = toString optInAll.xdg.configFile."opencode/plugins/icm.ts".source;
+    expected = "${inputs.llm-agents.packages.${system}.icm.src}/plugins/opencode-icm.ts";
+  };
+  testGrok = let
+    enabled = cfg: hasPackage cfg inputs.llm-agents.packages.${system}.grok;
+    servers = cfg: builtins.fromJSON (builtins.unsafeDiscardStringContext cfg.home.file.".grok/hm-mcp.json".text);
+  in {
+    expr = {
+      installed = map enabled [disabledWithOptIn defaultPersonal defaultWork workOverrides onlyClaude];
+      personal = builtins.attrNames (servers defaultPersonal);
+      work = builtins.attrNames (servers workOverrides);
+      memory = defaultPersonal.home.file ? ".grok/skills/icm-recall";
+    };
+    expected = {
+      installed = [false true false true false];
+      personal = ["context7" "icm" "linear" "shadcn"];
+      work = ["context7" "icm" "shadcn"];
+      memory = true;
+    };
+  };
   testSharedToolUsage = let
     guide = ../modules/home-manager/features/ai-tools/common/instructions/general/25-tool-usage.md;
     piGuide = ../modules/home-manager/features/ai-tools/pi/instructions/25-tool-usage.md;
@@ -302,13 +354,14 @@ in {
       codex = copies p.codex.context;
       copilot = copies p.github-copilot-cli.context;
       factory = copies optInAll.home.file.".factory/AGENTS.md".text;
+      grok = copies optInAll.home.file.".grok/AGENTS.md".text;
       omp = copies optInAll.home.file.".omp/agent/AGENTS.md".text;
       opencode = lib.count (path: toString path == toString guide) p.opencode.settings.instructions;
       pi = piCopies p.pi.context;
       piWork = piCopies defaultWork.programs.pi.context;
       piShared = copies p.pi.context + copies defaultWork.programs.pi.context;
     };
-    expected = all 1 ["agy" "claude" "codex" "copilot" "factory" "omp" "opencode" "pi" "piWork"] // {piShared = 0;};
+    expected = all 1 ["agy" "claude" "codex" "copilot" "factory" "grok" "omp" "opencode" "pi" "piWork"] // {piShared = 0;};
   };
   # Opt-in tools activate cleanly when enabled.
   testOptInAll = {

@@ -33,7 +33,7 @@
   piEnabled = config.programs.pi.icm.enable;
   agyEnabled = config.programs.antigravity-cli.icm.enable;
   opencodeEnabled = config.programs.opencode.icm.enable;
-  anyIntegrationEnabled = claudeEnabled || codexEnabled || piEnabled || agyEnabled || opencodeEnabled;
+  anyIntegrationEnabled = claudeEnabled || codexEnabled || piEnabled || agyEnabled || opencodeEnabled || config.programs.grok.icm.enable;
   anyEnabled = anyIntegrationEnabled || cfg.daemon.enable;
 
   # Stable profile path, not a /nix/store path, so hooks and MCP configs survive package bumps.
@@ -240,12 +240,7 @@
   };
 
   # Lazy: only evaluated when OpenCode integration is enabled.
-  icmSrc = pkgs.fetchFromGitHub {
-    owner = "rtk-ai";
-    repo = "icm";
-    rev = "icm-v${cfg.package.version}";
-    hash = "sha256-iihIM/MVAR5zmFIzo5oUgtOkOCf8474W/AwrbJUVkno=";
-  };
+  icmSrc = cfg.package.src;
 in {
   options.programs.icm = {
     package = lib.mkOption {
@@ -276,8 +271,16 @@ in {
   options.programs.pi.icm.enable = lib.mkEnableOption "icm MCP, context, and skills for Pi";
   options.programs.antigravity-cli.icm.enable = lib.mkEnableOption "icm MCP, context, and skills for Antigravity CLI";
   options.programs.opencode.icm.enable = lib.mkEnableOption "icm plugin for OpenCode";
+  options.programs.grok.icm.enable = lib.mkEnableOption "ICM MCP, context, and skills for Grok Build";
 
   config = lib.mkMerge [
+    {
+      _module.args.grokIcm = {
+        context = icmContext;
+        skills = icmSkills;
+        server = removeAttrs claudeMcpServer ["type"];
+      };
+    }
     {
       # Runs even when disabled so turning a toggle off removes icm's entries.
       home.activation.icmClaudeHooks = lib.hm.dag.entryAfter ["linkGeneration"] (
