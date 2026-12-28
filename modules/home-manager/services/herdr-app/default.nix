@@ -60,6 +60,7 @@
       # Codex runs an inline hook only once trusted (/hooks); the trust is kept in ~/.codex/config.toml.
       ++ lib.optional (aiToolOn "codex") (agentShim "codex" "-c ${lib.escapeShellArg ''hooks.SessionStart=[{hooks=[{type="command",command="exec env ORCH_INBOX_PYTHON=${pkgs.python3}/bin/python3 sh ${integrations}/codex.sh --inbox ${deliver "codex"}",timeout=10}]}]''}")
       ++ lib.optional (config.programs.antigravity-cli.enable or false) (agentShim "agy" "")
+      ++ lib.optional (aiToolOn "grok") (agentShim "grok" "")
       ++ lib.optional (aiToolOn "copilot") (agentShim "copilot" "--plugin-dir ${lib.escapeShellArg "${integrations}/copilot-plugin"}");
   };
 in {
@@ -75,23 +76,40 @@ in {
     '')
   ];
 
-  # agy finds plugins (plugin.json plus a root hooks.json) in its plugins folder, symlinks included.
-  # The hook itself does nothing outside Herdr terminals.
-  home.file = lib.mkIf (config.programs.antigravity-cli.enable or false) {
-    ".gemini/config/plugins/herdr-app-session/plugin.json".text = builtins.toJSON {
-      name = "herdr-app-session";
-      version = "1.0.0";
-      description = "Herdr panda-focus session hook: labels agy terminals inside Herdr with their resume line.";
-    };
-    ".gemini/config/plugins/herdr-app-session/hooks.json".text = builtins.toJSON {
-      herdr-resume.SessionStart = [
-        {
-          type = "command";
-          command = "env ORCH_INBOX_PYTHON=${pkgs.python3}/bin/python3 sh ${lib.escapeShellArg "${integrations}/agy.sh"} --inbox ${deliver "agy"}";
-        }
-      ];
-    };
-  };
+  home.file = lib.mkMerge [
+    (lib.mkIf (aiToolOn "grok") {
+      ".grok/hooks/herdr-session.json".text = builtins.toJSON {
+        hooks.SessionStart = [
+          {
+            hooks = [
+              {
+                type = "command";
+                command = "exec sh ${lib.escapeShellArg "${integrations}/grok.sh"}";
+              }
+            ];
+          }
+        ];
+      };
+    })
+
+    # agy finds plugins (plugin.json plus a root hooks.json) in its plugins folder, symlinks included.
+    # The hook itself does nothing outside Herdr terminals.
+    (lib.mkIf (config.programs.antigravity-cli.enable or false) {
+      ".gemini/config/plugins/herdr-app-session/plugin.json".text = builtins.toJSON {
+        name = "herdr-app-session";
+        version = "1.0.0";
+        description = "Herdr panda-focus session hook: labels agy terminals inside Herdr with their resume line.";
+      };
+      ".gemini/config/plugins/herdr-app-session/hooks.json".text = builtins.toJSON {
+        herdr-resume.SessionStart = [
+          {
+            type = "command";
+            command = "env ORCH_INBOX_PYTHON=${pkgs.python3}/bin/python3 sh ${lib.escapeShellArg "${integrations}/agy.sh"} --inbox ${deliver "agy"}";
+          }
+        ];
+      };
+    })
+  ];
 
   # Only Herdr's shells (agents from the app, typed, resumed after a reboot) see the shims.
   programs.zsh.initContent = lib.mkAfter ''

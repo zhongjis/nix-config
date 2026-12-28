@@ -97,6 +97,48 @@ in {
         ''}
     '';
 
+    xdg.configFile."orch/config.toml".source = (pkgs.formats.toml {}).generate "orch-config.toml" {
+      worker.default = {
+        harness = "pi";
+        model = "openai/gpt-6.3-astra";
+        effort = "medium";
+      };
+      claude = {
+        harness = "claude";
+        model = "claude-opus-5-6";
+        effort = "medium";
+        review.main = {
+          model = "claude-sonnet-5-6";
+          effort = "high";
+        };
+      };
+      gpt = {
+        harness = "codex";
+        model = "gpt-6.3-astra";
+        effort = "medium";
+      };
+      gemini = {
+        harness = "agy";
+        model = "gemini-4-neon";
+        effort = "xhigh";
+        enabled = false;
+      };
+      grok = {
+        harness = "grok";
+        model = "grok-4.7";
+        effort = "high";
+      };
+      review.main = {
+        order = ["gpt" "claude" "gemini" "grok"];
+        allow_author = false;
+      };
+      review.visual = {
+        order = ["gemini" "claude"];
+        allow_author = true;
+        optional = true;
+      };
+    };
+
     home.packages =
       [
         llmAgentsPackages.qmd

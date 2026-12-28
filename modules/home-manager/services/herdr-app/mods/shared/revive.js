@@ -50,7 +50,7 @@ export function agentLine(resume) {
 export const isCodex = (k, line) => k?.status?.app === "codex" || /(^|\/)codex$/.test(line?.[0] ?? "");
 
 const SESSION = [
-  ["claude", /^--resume$/], ["pi", /^--session$/], ["codex", /^resume$/],
+  ["grok", /^--resume$/], ["claude", /^--resume$/], ["pi", /^--session$/], ["codex", /^resume$/],
 ];
 export function resumeOf(line) {
   const prog = String(line?.[0] ?? "").split("/").pop();

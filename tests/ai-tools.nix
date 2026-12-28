@@ -137,6 +137,17 @@ in {
     */
     ''
       export HOME="$TMPDIR/home"
+      ${pkgs.python3}/bin/python - '${defaultPersonal.xdg.configFile."orch/config.toml".source}' <<'PYTHON'
+      import sys, tomllib
+      with open(sys.argv[1], "rb") as source:
+          config = tomllib.load(source)
+      assert config["worker"]["default"] == {"harness": "pi", "model": "openai/gpt-6.3-astra", "effort": "medium"}
+      assert config["claude"]["review"]["main"] == {"model": "claude-sonnet-5-6", "effort": "high"}
+      assert config["claude"]["effort"] == config["gpt"]["effort"] == "medium"
+      assert config["gemini"]["harness"] == "agy" and not config["gemini"]["enabled"]
+      assert config["review"]["main"] == {"order": ["gpt", "claude", "gemini", "grok"], "allow_author": False}
+      assert config["review"]["visual"] == {"order": ["gemini", "claude"], "allow_author": True, "optional": True}
+      PYTHON
       run() { "$@"; }
       seed() {
         ${defaultPersonal.home.activation.seedAgentBrowserConfig.data}

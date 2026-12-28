@@ -28,7 +28,7 @@ const ms = (s) => { const t = Date.parse(s ?? ""); return Number.isNaN(t) ? 0 : 
 const MIN = 60000;
 
 // ----- harnesses ---------------------------------------------------------------------------------------------------
-export const HARNESS = { pi: "Pi", claude: "Claude Code", codex: "Codex", agy: "Antigravity", copilot: "Copilot", gemini: "Gemini", opencode: "OpenCode" };
+export const HARNESS = { pi: "Pi", claude: "Claude Code", codex: "Codex", grok: "Grok Build", agy: "Antigravity", copilot: "Copilot", gemini: "Gemini", opencode: "OpenCode" };
 const ALIAS = { "claude-code": "claude", antigravity: "agy" };
 // A harness key, or null for one nobody recorded.
 export const harnessOf = (k) => { const v = ALIAS[k] ?? k; return Object.hasOwn(HARNESS, v ?? "") ? v : null; };
@@ -233,7 +233,7 @@ export const evTone = (e) => (e.name === "blocked" ? "you" : ["merged", "settled
 // "Worker"; a reviewer by its aspect ("Contracts review", from r-abc-12-contracts), else "Reviewer", "Reviewer 2".
 export function shortName(a) {
   if (a.role === "worker") return "Worker";
-  const tail = a.name.replace(/^r-(?:(?:claude|codex|agy|pi|copilot|gemini|opencode)-)?/, "").replace(/^[a-z0-9]+-\d+-?/, "");
+  const tail = a.name.replace(/^r-(?:(?:claude|codex|grok|agy|pi|copilot|gemini|opencode)-)?/, "").replace(/^[a-z0-9]+-\d+-?/, "");
   return /^[a-z]+(-\d+)?$/.test(tail) ? `${tail[0].toUpperCase()}${tail.slice(1).replace("-", " ")} review` : `Reviewer${/^\d+$/.test(tail) ? ` ${tail}` : ""}`;
 }
 export function verdict(a, t) {

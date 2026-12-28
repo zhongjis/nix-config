@@ -50,6 +50,7 @@
             myHomeManager.ai-tools = {
               enable = true;
               claude-code.enable = true;
+              grok.enable = true;
               pi.enable = true;
               codex.enable = true;
             };
@@ -57,6 +58,7 @@
         }
       ];
     }).config;
+  grok = module.home.file.".grok/hooks/herdr-session.json".text;
   agy = module.home.file.".gemini/config/plugins/herdr-app-session/hooks.json".text;
 in {
   systems = ["x86_64-linux"];
@@ -97,6 +99,8 @@ in {
       hook=$(sed -n 's/.*command="\([^"]*\)".*/\1/p' result)
       agy=$(jq -r '."herdr-resume".SessionStart[0].command' <<<${lib.escapeShellArg agy})
       export HARNESS_PID=$$
+      grok=$(jq -er '.hooks.SessionStart[0].hooks[0].command' <<<${lib.escapeShellArg grok})
+      [[ "$grok" == *"/herdr-app/mods/panda-focus/integrations/grok.sh"* ]]
       mkfifo done
       for command in "$hook" "exec $agy"; do
         rm -f result
