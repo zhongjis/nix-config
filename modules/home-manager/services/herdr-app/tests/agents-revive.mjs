@@ -156,13 +156,13 @@ for (const mode of ["path", "profile", "missing", "refuse", "bad-json"]) {
   mkdirSync(bin, { recursive: true });
   if (mode !== "missing") {
     writeFileSync(join(bin, "orch"), `#!/bin/sh
-[ "$*" = 'agent revive t7' ] || exit 9
+[ "$*" = 'agent revive t7 --json' ] || exit 9
 ${mode === "refuse" ? 'printf "review closed\\nmore details\\n" >&2; exit 3' : mode === "bad-json" ? 'echo broken' : 'echo \'{"address":"t-new"}\''}
 `);
     chmodSync(join(bin, "orch"), 0o755);
   }
   const exec = (cmd, args) => {
-    if (cmd === join(bin, "orch")) assert.deepEqual(args, ["agent", "revive", "t7"]);
+    if (cmd === join(bin, "orch")) assert.deepEqual(args, ["agent", "revive", "t7", "--json"]);
     else assert.ok(cmd === "/usr/bin/env" || cmd === "test", `unexpected program: ${cmd}`);
     // The fixture PATH contains only orch; supply the host shell’s test builtin for filesystem probes.
     if (cmd === "test") args = ["-c", 'test "$@"', "sh", ...args];

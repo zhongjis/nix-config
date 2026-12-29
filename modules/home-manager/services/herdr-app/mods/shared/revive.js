@@ -123,7 +123,7 @@ export async function revive(address, { hc, exec, parentLive }) {
       break;
     }
     if (!orch) return { ok: false, error: "orch not installed" };
-    const res = await exec(orch, ["agent", "revive", address]).catch((e) => ({ code: 1, stdout: "", stderr: String(e) }));
+    const res = await exec(orch, ["agent", "revive", address, "--json"]).catch((e) => ({ code: 1, stdout: "", stderr: String(e) }));
     if (res.code !== 0) return { ok: false, error: why(res, "orch revive").split("\n")[0] };
     let started;
     try { started = JSON.parse(res.stdout)?.address; } catch { return { ok: false, error: "orch revive gave no address." }; }
