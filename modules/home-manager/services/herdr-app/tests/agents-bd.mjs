@@ -147,11 +147,14 @@ assert.deepEqual(facts(rail), facts(panel));
 assert.deepEqual(facts(panel), [
   ["b1", "done", true, "closed", null], // closed without a settle: settled, not queued
   ["b2", "orch", false, null, "idle"], // idle after its report: the orchestrator's turn, not working
-  ["b3", "orch", false, null, "hibernated"], // hibernated after its report: the orchestrator's turn, not working
+  ["b3", "reviewer", false, null, "hibernated"], // The worker hibernated after its report, but the reviewer is still working.
   ["b4", "you", false, null, "idle"],
 ]);
 assert.deepEqual(summary(rail), summary(panel));
-assert.equal(summary(rail).working, 0, "nothing reads working when no worker works");
+assert.equal(summary(rail).working, 1, "only the live review counts as working");
+const idle = buildTasks({ ...session, ...ctx, listed: new Map([["R3", "idle"]]) });
+assert.equal(idle.find((t) => t.id === "b3").turn, "orch");
+assert.equal(summary(idle).working, 0, "nothing reads working when no worker or reviewer works");
 assert.equal(panel.find((t) => t.id === "b4").life.holdQuestionId, "c8");
 assert.equal(panel.find((t) => t.id === "b4").life.holdQuestion, "Keep 30 or 90 days?\nIt doubles the size.");
 // A failed read leaves that orchestrator out; the others still come back.

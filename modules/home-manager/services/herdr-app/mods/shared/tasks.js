@@ -14,14 +14,14 @@
 //                                `.../browse/ABC-12`, else any `/ABC-12` path segment), else metadata.key
 //                                upper-cased, else the bead id.
 //   lifecycle(bead, events, reviews)
-//                                -> { stop, round, pr, head, ready, merged, settled, result, hold, holdQuestion }
-//                                stop: 0 queued, 1 dispatched (dispatched, handed-off or adopted), 2 review
+//                                -> { stop, round, report, pr, head, ready, merged, settled, result, hold, holdQuestion }
+//                                stop: 0 queued, 1 started (assigned, instructed or reported), 2 review
 //                                  (metadata review_round > 0 or a review bead), 3 PR (the newest pr= of a report or
-//                                  ready event, else metadata pr_url), 4 ready (a ready event newer than the newest
-//                                  pushed or pr-opened report), 5 merged (merged_sha or a merged event), 6 settled
+//                                  ready event, else metadata pr_url), 4 ready (a ready event newer than the latest
+//                                  instruction and report), 5 merged (merged_sha or a current merge event), 6 settled
 //                                  (a settled event no later dispatch or re-instruction superseded, or a closed bead
 //                                  without one: result "closed").
-//                                round: number; pr, head: string | null; ready, merged, settled: boolean;
+//                                round: number; report: current report kind or null; pr, head: string | null; ready, merged, settled: boolean;
 //                                result: the settle result (succeeded, failed, ..., closed) | null;
 //                                hold: metadata blocked_reason (or "blocked" for a blocked bead) | null;
 //                                holdQuestion: what the newest `blocked reason=needs-user` event by the
@@ -63,7 +63,7 @@
 //   summary(tasks)               { total, counted, done, failed, ready, merged, inPr, you, waiting, working, text }:
 //                                done = settled succeeded (or closed without a settle); failed = settled failed,
 //                                blocked or uncertain; abandoned tasks drop out of `counted` (total keeps them);
-//                                ready = a PR ready (ready event newer than its pushes) and not merged; merged = tasks
+//                                ready = a PR ready (ready event newer than instructions and reports) and not merged; merged = tasks
 //                                merged, inPr = PR open and not merged, you/waiting = tasks whose turn is that, working = a live worker or reviewer working.
 //                                text, what needs you first, then what moves, then progress: "your turn on ABC-12"
 //                                (or "on N tasks"), "N failed", "N working", "N PR ready", "D/T done"; "all done" when
@@ -102,7 +102,6 @@ const lastIndex = (events, test) => {
   return -1;
 };
 const named = (...names) => (e) => names.includes(e.name);
-const report = (...kinds) => (e) => e.name === "report" && kinds.includes(e.fields.kind);
 
 export function lifecycle(bead, events, reviews = []) {
   const md = bead?.metadata ?? {};
@@ -112,18 +111,19 @@ export function lifecycle(bead, events, reviews = []) {
   const pr = (withPr >= 0 ? events[withPr].fields.pr : null) || md.pr_url;
   const withHead = lastIndex(events, (e) => (e.name === "report" || e.name === "ready") && Boolean(e.fields.head));
   const readyAt = lastIndex(events, named("ready"));
-  const instruction = lastIndex(events, named("dispatched", "re-instructed", "handed-off", "adopted"));
+  // Ownership can change without new work. Preserve the worker's evidence across a takeover.
+  const instruction = lastIndex(events, named("dispatched", "re-instructed"));
+  const assignment = Math.max(instruction, lastIndex(events, named("handed-off", "adopted")));
   const reportAt = lastIndex(events, named("report"));
-  const ready = readyAt > instruction && readyAt > lastIndex(events, report("pushed", "pr-opened", "blocked", "failed", "question"));
+  const ready = readyAt > Math.max(instruction, reportAt);
   const mergeAt = lastIndex(events, named("merged"));
   const merged = mergeAt >= 0 ? mergeAt > instruction : Boolean(md.merged_sha);
   // A settle stands until new work supersedes it (a later dispatch or re-instruction: the task was reopened).
   const settledAt = lastIndex(events, named("settled"));
-  const settledEvent = settledAt >= 0 && settledAt > instruction
-    ? events[settledAt] : undefined;
+  const settledEvent = settledAt > assignment ? events[settledAt] : undefined;
   const settled = Boolean(settledEvent) || bead?.status === "closed";
   let stop = 0;
-  if (instruction >= 0 || reportAt >= 0) stop = 1;
+  if (assignment >= 0 || reportAt >= 0) stop = 1;
   if (round > 0 || reviews.length > 0) stop = 2;
   if (pr) stop = 3;
   if (ready) stop = 4;
@@ -133,9 +133,8 @@ export function lifecycle(bead, events, reviews = []) {
   const asked = events[lastIndex(events, (e) => e.name === "blocked" && e.fields.reason === "needs-user" && e.actor === "orch")];
   return {
     stop,
-    delivery: md.delivery,
     round,
-    report: reportAt > instruction ? events[reportAt].fields.kind : null,
+    report: reportAt > Math.max(instruction, readyAt) ? events[reportAt].fields.kind : null,
     pr: pr || null,
     head: withHead >= 0 ? events[withHead].fields.head : null,
     ready,

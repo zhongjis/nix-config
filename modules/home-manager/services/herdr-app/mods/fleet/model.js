@@ -219,7 +219,7 @@ export function activityOf(task) {
   if (review) return `Review round ${review.round} ${turn === "reviewer" ? "in progress" : "needs attention"}`;
   if (turn !== "orch") return "";
   if (["failed", "blocked", "question"].includes(life.report)) return `Worker report · ${reportWord(life.report)}`;
-  if (life.merged) return life.delivery === "released" ? "Merged · release required" : "Merged · awaiting closure";
+  if (life.merged) return "Merged · awaiting closure";
   if (life.ready && life.pr) return "PR marked ready";
   if (life.report === "done") return "Worker reported completion";
   if (life.report) return reportWord(life.report);

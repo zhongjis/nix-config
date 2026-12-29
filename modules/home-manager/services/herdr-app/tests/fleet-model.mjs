@@ -86,7 +86,19 @@ const local = current(["report kind=ready-local head=a", "acked report=123"]);
 assert.equal(activityOf(local), "Ready for local review");
 assert.equal(newestLine(local, now), "Ready for local review a");
 assert.equal(activityOf(current(["merged"])), "Merged · awaiting closure");
-assert.equal(activityOf(current(["merged"], { delivery: "released" })), "Merged · release required");
+const released = 'report kind=done release="verified"';
+for (const events of [["merged"], [released, "merged"], ["merged", released]]) {
+  assert.equal(activityOf(current(events, { delivery: "released" })), "Merged · awaiting closure");
+}
+const ready = "ready pr=https://example.test/pull/2 target=main head=b";
+for (const event of ["report kind=ready-local", ready, "merged"]) {
+  const adopted = current([event, "adopted from=old"]);
+  assert.equal(adopted.turn, "orch");
+  assert.equal(activityOf(adopted), activityOf(current([event])));
+}
+const completed = current([ready, "report kind=done head=b"]);
+assert.equal(completed.life.ready, false);
+assert.equal(activityOf(completed), "Worker reported completion");
 assert.equal(activityOf(current(["ready pr=https://example.test/pull/2 target=main head=b"])), "PR marked ready");
 assert.equal(activityOf(current(["report kind=done"])), "Worker reported completion");
 assert.equal(activityOf(current([], { blocked_reason: "remote-closed" })), "Held: Ticket closed remotely");
