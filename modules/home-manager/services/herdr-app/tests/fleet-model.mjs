@@ -3,10 +3,11 @@
 // Run: node modules/home-manager/services/herdr-app/tests/fleet-model.mjs
 import assert from "node:assert/strict";
 import {
-  buildRoots, descendants, isSolo, orderTasks, sessionView, slotsOf, prNumber, prFor, eventLabel, newestLine, timelineOf,
+  buildRoots, descendants, isSolo, orderTasks, sessionView, slotsOf, prNumber, prFor, eventLabel, activityOf, newestLine, timelineOf,
   rowPasses, orchIn, pulsesOf, answerState, answerMessage, reachOf, LONG_HOLD, PULSE_WINDOW,
 } from "../mods/fleet/model.js";
 import { fixtureSession, fixtureTerms, fixtureHibernated } from "../mods/fleet/fixtures.js";
+import { buildTasks } from "../mods/fleet/tasks.js";
 import { eventsOf } from "../mods/fleet/events.js";
 
 // ----- roots and trees -------------------------------------------------------------------------------------------
@@ -65,16 +66,42 @@ const row = new Map(view.tasks.map((t) => [t.key, t]));
 assert.deepEqual([view.source, view.mode.flags, view.mode.max], ["ABC-10", "--auto", 2]);
 // Dependency order (ABC-12 before ABC-14), settled last.
 assert.deepEqual(view.tasks.map((t) => t.key), ["ABC-12", "ABC-13", "ABC-14", "ABC-15", "ABC-16", "ABC-11"]);
-assert.deepEqual(view.tasks.map((t) => t.turn), ["worker", "you", "waiting", "slot", "worker", "done"]);
-assert.equal(view.summary.text, "your turn on ABC-13 · 2 working · 1/6 done");
+assert.deepEqual(view.tasks.map((t) => t.turn), ["worker", "you", "waiting", "slot", "orch", "done"]);
+assert.equal(view.summary.text, "your turn on ABC-13 · 1 working · 1/6 done");
 // Review rounds sit in their task; the reviewer is no worker without a bead.
 assert.deepEqual(row.get("ABC-12").reviewers.map((r) => [r.round, r.bead.status, r.worker?.name]), [[1, "closed", "r-abc-12-events"]]);
 assert.equal(row.get("ABC-14").waitsOn[0].key, "ABC-12");
 assert.deepEqual(row.get("ABC-12").blocks.map((b) => b.key), ["ABC-14"]);
 assert.equal(row.get("ABC-16").worker.status, "hibernated");
 assert.equal(row.get("ABC-13").life.holdQuestion, "Keep closed beads 30 or 90 days? 90 doubles the database size.\nThe 30 day option drops old review rounds first.");
-assert.equal(newestLine(row.get("ABC-12"), now), "Pushed 02e0d60 · 9m · Merging it readies ABC-14");
+assert.equal(newestLine(row.get("ABC-12"), now), "Pushed 02e0d60 · 9m · Unblocks ABC-14");
 assert.equal(newestLine(row.get("ABC-11"), now), "Settled · 8h");
+assert.equal(activityOf(row.get("ABC-16")), "Worker paused without a report");
+assert.match(activityOf(row.get("ABC-13")), /^Asks: Keep closed beads/);
+const current = (events, metadata = {}, terms = [], reviews = []) => buildTasks({
+  beads: [{ id: "t", metadata, assignee: "w-a" }], terms, reviews: { t: reviews },
+  comments: { t: ["dispatched agent=w-a terminal=t1", ...events].map((event) => ({ text: `event=${event}` })) },
+})[0];
+const local = current(["report kind=ready-local head=a", "acked report=123"]);
+assert.equal(activityOf(local), "Ready for local review");
+assert.equal(newestLine(local, now), "Ready for local review a");
+assert.equal(activityOf(current(["merged"])), "Merged · awaiting closure");
+assert.equal(activityOf(current(["merged"], { delivery: "released" })), "Merged · release required");
+assert.equal(activityOf(current(["ready pr=https://example.test/pull/2 target=main head=b"])), "PR marked ready");
+assert.equal(activityOf(current(["report kind=done"])), "Worker reported completion");
+assert.equal(activityOf(current([], { blocked_reason: "remote-closed" })), "Held: Ticket closed remotely");
+assert.equal(activityOf(current([], {}, [{ address: "t1", state: "finished", exit_code: 1 }])), "Worker stopped without a report");
+assert.equal(activityOf(current(["merged", "re-instructed agent=w-a"], { merged_sha: "a" })), "");
+assert.equal(activityOf(current(["ready pr=https://example.test/pull/2 target=main head=b", "report kind=failed head=b"])), "Worker report · Failed");
+assert.equal(current(["report kind=done head=a pr=https://example.test/pull/2 full=pass release=" + JSON.stringify("verified")]).life.pr, "https://example.test/pull/2");
+const review = [{ id: "rv", title: "Review t round 2", assignee: "r-test", status: "in_progress" }];
+const reviewer = { address: "r", name: "r-test", status: "working" };
+assert.equal(activityOf(current([], {}, [reviewer], review)), "Review round 2 in progress");
+assert.equal(activityOf(current([], {}, [{ ...reviewer, status: "blocked" }], review)), "Review round 2 needs attention");
+const repair = current(["report kind=ready-local", "re-instructed agent=w-a"], {}, [reviewer, { address: "t1", status: "working" }],
+  [{ ...review[0], status: "closed" }]);
+assert.equal(repair.turn, "worker");
+assert.equal(activityOf(repair), "");
 // The order keeps a cycle's tasks rather than dropping them.
 const cyc = [{ id: "a", turn: "worker", blocks: [{ id: "b" }] }, { id: "b", turn: "worker", blocks: [{ id: "a" }] }];
 assert.deepEqual(orderTasks(cyc).map((t) => t.id), ["a", "b"]);

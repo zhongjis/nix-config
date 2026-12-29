@@ -56,7 +56,7 @@
 //   eventsFor(comments)          eventsOf(comments), parsed once per list object; knownEvents(comments, events) stores the
 //                                answer for a list whose events the caller already has, and returns the list.
 //   turnOf(task)                 "done" (settled) | "you" (hold needs-user) | "orch" (any other hold) | "worker"
-//                                (worker working) | "orch" (worker blocked at a prompt, or merged) | "waiting"
+//                                (worker working) | "reviewer" (active review) | "orch" (blocked prompt, interrupted agent or merge) | "waiting"
 //                                (waitsOn) | "slot" (slotWait)
 //                                | "queued" (not dispatched) | "orch" (newest report newer than the newest
 //                                dispatched or re-instructed) | "worker".
@@ -64,7 +64,7 @@
 //                                done = settled succeeded (or closed without a settle); failed = settled failed,
 //                                blocked or uncertain; abandoned tasks drop out of `counted` (total keeps them);
 //                                ready = a PR ready (ready event newer than its pushes) and not merged; merged = tasks
-//                                merged, inPr = PR open and not merged, you/waiting/working = tasks whose turn is that.
+//                                merged, inPr = PR open and not merged, you/waiting = tasks whose turn is that, working = a live worker or reviewer working.
 //                                text, what needs you first, then what moves, then progress: "your turn on ABC-12"
 //                                (or "on N tasks"), "N failed", "N working", "N PR ready", "D/T done"; "all done" when
 //                                every counted task is done; "" with nothing counted.
@@ -106,22 +106,24 @@ const report = (...kinds) => (e) => e.name === "report" && kinds.includes(e.fiel
 
 export function lifecycle(bead, events, reviews = []) {
   const md = bead?.metadata ?? {};
-  const has = (...names) => events.some(named(...names));
   const round = Number(md.review_round) || 0;
   // The newest event naming a PR wins: a replacement PR is reported after the old one was mirrored to pr_url.
   const withPr = lastIndex(events, (e) => (e.name === "report" || e.name === "ready") && Boolean(e.fields.pr));
   const pr = (withPr >= 0 ? events[withPr].fields.pr : null) || md.pr_url;
   const withHead = lastIndex(events, (e) => (e.name === "report" || e.name === "ready") && Boolean(e.fields.head));
   const readyAt = lastIndex(events, named("ready"));
-  const ready = readyAt >= 0 && readyAt > lastIndex(events, report("pushed", "pr-opened"));
-  const merged = Boolean(md.merged_sha) || has("merged");
+  const instruction = lastIndex(events, named("dispatched", "re-instructed", "handed-off", "adopted"));
+  const reportAt = lastIndex(events, named("report"));
+  const ready = readyAt > instruction && readyAt > lastIndex(events, report("pushed", "pr-opened", "blocked", "failed", "question"));
+  const mergeAt = lastIndex(events, named("merged"));
+  const merged = mergeAt >= 0 ? mergeAt > instruction : Boolean(md.merged_sha);
   // A settle stands until new work supersedes it (a later dispatch or re-instruction: the task was reopened).
   const settledAt = lastIndex(events, named("settled"));
-  const settledEvent = settledAt >= 0 && settledAt > lastIndex(events, named("dispatched", "re-instructed", "handed-off", "adopted"))
+  const settledEvent = settledAt >= 0 && settledAt > instruction
     ? events[settledAt] : undefined;
   const settled = Boolean(settledEvent) || bead?.status === "closed";
   let stop = 0;
-  if (has("dispatched", "handed-off", "adopted")) stop = 1;
+  if (instruction >= 0 || reportAt >= 0) stop = 1;
   if (round > 0 || reviews.length > 0) stop = 2;
   if (pr) stop = 3;
   if (ready) stop = 4;
@@ -131,7 +133,9 @@ export function lifecycle(bead, events, reviews = []) {
   const asked = events[lastIndex(events, (e) => e.name === "blocked" && e.fields.reason === "needs-user" && e.actor === "orch")];
   return {
     stop,
+    delivery: md.delivery,
     round,
+    report: reportAt > instruction ? events[reportAt].fields.kind : null,
     pr: pr || null,
     head: withHead >= 0 ? events[withHead].fields.head : null,
     ready,
@@ -152,7 +156,7 @@ function termStatus(t, listed) {
   const own = listed?.get?.(t.address);
   if (own) return own === "error" ? "blocked" : own;
   const s = typeof t.status === "string" ? t.status : t.status?.state ?? t.report?.state;
-  return s === "error" ? "blocked" : s || "working";
+  return s === "error" ? "blocked" : s || "unknown";
 }
 
 // `byName`: a name may find the terminal (a reused reviewer name must not, for a closed round).
@@ -237,19 +241,27 @@ export function buildTasks({ epic, beads, deps = {}, reviews = {}, comments = {}
   return tasks;
 }
 
+// Only open rounds can own the task. Attention takes priority over parallel work.
+export function currentReview(reviewers = []) {
+  const active = reviewers.filter((r) => r.open);
+  return active.findLast((r) => ["blocked", "failed"].includes(r.worker?.status))
+    ?? active.findLast((r) => r.worker?.status === "working");
+}
+
 export function turnOf(task) {
-  const { life, worker, events } = task;
+  const { life, worker } = task;
   if (life.settled) return "done";
   if (life.hold === "needs-user") return "you";
   if (life.hold) return "orch";
-  if (worker?.status === "working") return "worker";
   if (worker?.status === "blocked") return "orch";
+  const review = currentReview(task.reviewers);
+  if (review) return review.worker.status === "working" ? "reviewer" : "orch";
+  if (worker?.status === "working") return "worker";
   if (life.merged) return "orch";
   if (task.waitsOn.length) return "waiting";
   if (task.slotWait) return "slot";
   if (life.stop === 0) return "queued";
-  const reportAt = lastIndex(events, named("report"));
-  return reportAt >= 0 && reportAt > lastIndex(events, named("dispatched", "re-instructed")) ? "orch" : "worker";
+  return life.report || life.ready || ["failed", "ended", "hibernated"].includes(worker?.status) ? "orch" : "worker";
 }
 
 export function summary(tasks) {
@@ -266,7 +278,7 @@ export function summary(tasks) {
   const inPr = count((t) => t.life.pr && !t.life.merged && !t.life.settled);
   const you = count((t) => t.turn === "you");
   const waiting = count((t) => t.turn === "waiting");
-  const working = count((t) => t.turn === "worker");
+  const working = count((t) => t.turn === "reviewer" || (t.turn === "worker" && t.worker?.status === "working"));
   const asking = tasks.filter((t) => t.turn === "you");
   const parts = [];
   if (you) parts.push(`your turn on ${you === 1 ? asking[0].key : `${you} tasks`}`);

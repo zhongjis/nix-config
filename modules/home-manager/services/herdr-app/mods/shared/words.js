@@ -9,7 +9,7 @@
 //                                TURN_WORDS; "waiting" -> "Waits on ABC-12" (first of task.waitsOn); "done" -> the
 //                                settle result ("Succeeded", "Failed", "Abandoned", "Blocked", "Uncertain", or
 //                                "Closed" for a bead closed without a settle event),
-//                                "Merged, releasing" before the task is settled.
+//                                with "Closed" as the fallback when there is no recognized outcome.
 //   RESULT_WORDS                 settle result -> word.
 //   REPORT_WORDS / reportWord(kind)   report kinds (ready-local, pushed, pr-opened, blocked, done).
 //   EVENT_WORDS / eventWord(name)     every name event.sh accepts, plus "report"; unknown names are returned as given.
@@ -33,6 +33,7 @@ export const AGENT_WORDS = {
 
 export const TURN_WORDS = {
   worker: "Worker's turn",
+  reviewer: "Reviewer's turn",
   orch: "Orchestrator's turn",
   you: "Your turn",
   waiting: "Waits on",
@@ -50,6 +51,8 @@ export const RESULT_WORDS = {
 };
 
 export const REPORT_WORDS = {
+  question: "Question",
+  failed: "Failed",
   "ready-local": "Ready for local review",
   pushed: "Pushed",
   "pr-opened": "PR opened",
@@ -96,8 +99,7 @@ export function turnWord(task) {
     return on ? `${TURN_WORDS.waiting} ${on.key ?? on.id}` : TURN_WORDS.waiting;
   }
   if (turn === "done") {
-    if (!task.life?.settled) return "Merged, releasing";
-    return Object.hasOwn(RESULT_WORDS, task.life.result) ? RESULT_WORDS[task.life.result] : "Settled";
+    return Object.hasOwn(RESULT_WORDS, task.life.result) ? RESULT_WORDS[task.life.result] : "Closed";
   }
   return Object.hasOwn(TURN_WORDS, turn) ? TURN_WORDS[turn] : "";
 }

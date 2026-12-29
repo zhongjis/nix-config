@@ -159,7 +159,8 @@ assert.equal(life({}, [c("event=dispatched agent=w-a", 0)], [{ id: "r1" }]).stop
 assert.equal(life({ metadata: { pr_url: "https://example.test/pull/1" } }, []).stop, 3);
 assert.equal(life({}, [c("event=report kind=pr-opened head=a pr=https://example.test/pull/2", 5, "w-a")]).pr, "https://example.test/pull/2");
 assert.equal(life({}, [c("event=report kind=pr-opened head=a pr=https://example.test/pull/2", 5, "w-a")]).stop, 3);
-const readyLife = life({}, [c("event=report kind=pushed head=a", 1, "w-a"), c("event=ready head=b pr=https://example.test/pull/2", 2)]);
+const readyLife = life({}, [c("event=report kind=pushed head=a", 1, "w-a"), c("event=ready pr=https://example.test/pull/2 target=main head=b full=pass", 2)]);
+assert.equal(readyLife.pr, "https://example.test/pull/2");
 assert.deepEqual([readyLife.stop, readyLife.ready, readyLife.head], [4, true, "b"]);
 assert.equal(life({}, [c("event=ready head=b", 1), c("event=report kind=pushed head=c", 2, "w-a")]).ready, false);
 assert.equal(life({ metadata: { merged_sha: "0".repeat(40) } }, []).stop, 5);
@@ -254,14 +255,14 @@ assert.equal(turnOf({ ...base, life: { ...base.life, merged: true } }), "orch");
 assert.equal(turnOf({ ...base, life: { ...base.life, stop: 0 } }), "queued");
 assert.equal(turnOf({ ...base, worker: { status: "blocked" } }), "orch");
 assert.equal(turnOf({ ...base, worker: { status: "working" }, waitsOn: [{ id: "x" }] }), "worker");
-assert.equal(turnOf({ ...base, events: eventsOf([c("event=dispatched agent=w-a", 0), c("event=report kind=done", 1, "w-a")]) }), "orch");
-assert.equal(turnOf({ ...base, events: eventsOf([c("event=report kind=done", 1, "w-a"), c("event=re-instructed agent=w-a", 2)]) }), "worker");
+assert.equal(turnOf({ ...base, life: life({}, [c("event=dispatched agent=w-a", 0), c("event=report kind=done", 1, "w-a")]) }), "orch");
+assert.equal(turnOf({ ...base, life: life({}, [c("event=report kind=done", 1, "w-a"), c("event=re-instructed agent=w-a", 2)]) }), "worker");
 // A hold that isn't a question for you (remote-closed, a blocked bead) is the orchestrator's, even with a worker at work.
 assert.equal(turnOf({ ...base, life: { ...base.life, hold: "remote-closed" }, worker: { status: "working" } }), "orch");
 assert.equal(turnOf({ ...base, life: { ...base.life, hold: "blocked", stop: 0 } }), "orch");
 const done = { ...base, turn: "done", life: { settled: true, result: "abandoned" } };
 assert.equal(turnWord(done), "Abandoned");
-assert.equal(turnWord({ ...done, life: { settled: false } }), "Merged, releasing");
+assert.equal(turnWord({ ...done, life: { settled: true, result: "unknown" } }), "Closed");
 assert.equal(turnWord({ turn: "queued" }), "Queued");
 
 // Two review rounds under one reviewer name (the skill reuses r-<stem>): each round is its own row in round order,
@@ -279,6 +280,8 @@ const rr = buildTasks({
 });
 assert.deepEqual(rr[0].reviewers.map((r) => [r.bead.id, r.round, r.open, r.worker?.address ?? null, r.worker?.status ?? null]),
   [["r1", 1, false, "t2", "ended"], ["r2", 2, true, "t3", "working"]]);
+assert.equal(turnWord(rr[0]), "Reviewer's turn");
+assert.equal(summary(rr).working, 1);
 assert.equal(rr[0].reviewers[1].events[0].name, "re-instructed");
 // A same-name worker restart: the newest dispatch's terminal is gone, the live one of that name is the worker.
 const restarted = buildTasks({
@@ -292,7 +295,7 @@ assert.deepEqual([restarted[0].worker.address, restarted[0].worker.status], ["t9
 const sum = summary(tasks);
 assert.deepEqual([sum.total, sum.counted, sum.done, sum.merged, sum.you, sum.waiting, sum.working], [5, 5, 0, 0, 1, 1, 1]);
 assert.equal(sum.text, "your turn on ABC-16 · 1 working · 0/5 done");
-const task = (key, turn, life = {}) => ({ key, turn, life: { merged: false, settled: false, ready: false, pr: null, result: null, ...life } });
+const task = (key, turn, life = {}) => ({ key, turn, worker: turn === "worker" ? { status: "working" } : null, life: { merged: false, settled: false, ready: false, pr: null, result: null, ...life } });
 const succeeded = (key) => task(key, "done", { merged: true, settled: true, result: "succeeded", pr: "p" });
 // The re-instruction's examples: review done and fixes running; a question waiting; a PR ready with nothing running.
 assert.equal(summary([succeeded("A-1"), task("A-2", "worker", { pr: "p" })]).text, "1 working · 1/2 done");

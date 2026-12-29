@@ -309,16 +309,17 @@ fleet.closeDetail();
   fleet.closeDetail();
 }
 
-// GPUI reports zoomed sizes. The six stages must fit the card after padding, gutter and borders.
+// GPUI reports zoomed sizes. Keep the narrow card focused on the current question at every zoom level.
 for (const zoom of [1, 1.2, 1.5]) {
   w.zoom = zoom;
   for (const width of [448, 368]) {
     render().handlers.on_size_change({ width: width * zoom }, cx);
     const card = find(render(), "task-b2");
-    const strip = card.items.find((row) => texts(row).includes("Settled"));
-    const usedWidth = strip.items.reduce((sum, cell) => sum + cell.width, 0) + 5 * 3;
-    const room = width - 32 - 26 - 26;
-    assert.ok(usedWidth <= room && usedWidth > room - 6, `strip uses ${usedWidth} of ${room} px at zoom ${zoom}`);
+    assert.equal(Math.round(fleet.width), width);
+    assert.ok(texts(card).includes("Asks: Keep 30 or 90 days?"));
+    assert.ok(texts(card).includes("Your turn"));
+    assert.ok(!texts(card).includes("Settled"));
+    assert.ok(texts(find(render(), "task-b3")).includes("Working"));
   }
 }
 w.zoom = 1;

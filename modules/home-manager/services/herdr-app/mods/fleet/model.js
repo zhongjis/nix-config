@@ -30,9 +30,9 @@
 //                                    reviewer), null (its pane is on the current tab), "focus" (a pane elsewhere)
 
 import { ownerOf, parentOf, kidStatus, treeStatus, isOrchName } from "./tree.js";
-import { buildTasks, summary, taskKey } from "./tasks.js";
+import { buildTasks, currentReview, summary, taskKey } from "./tasks.js";
 import { held, rounds } from "./events.js";
-import { reportWord, eventWord, ago } from "./words.js";
+import { EVENT_WORDS, reasonWord, reportWord, eventWord, ago } from "./words.js";
 
 // ----- terminal tree ---------------------------------------------------------------------------------------------
 
@@ -208,10 +208,30 @@ export function eventFacts(e) {
     pr ? `#${pr}` : null].filter(Boolean).join(" · ");
 }
 
-const unblocks = (task) => (task.blocks.length && !task.life.merged ? `Merging it readies ${task.blocks.map((b) => b.key).join(", ")}` : "");
+// The chip names the owner. Explain exceptions here and leave live worker status to the agent row.
+export function activityOf(task) {
+  const { life, turn, worker } = task;
+  if (turn === "done") return "";
+  if (turn === "you") return life.holdQuestion ? `Asks: ${life.holdQuestion}` : "Waiting on your answer";
+  if (life.hold) return life.hold === "blocked" ? "Blocked" : `Held: ${reasonWord(life.hold)}`;
+  if (worker?.status === "blocked") return "Worker needs the orchestrator";
+  const review = currentReview(task.reviewers);
+  if (review) return `Review round ${review.round} ${turn === "reviewer" ? "in progress" : "needs attention"}`;
+  if (turn !== "orch") return "";
+  if (["failed", "blocked", "question"].includes(life.report)) return `Worker report · ${reportWord(life.report)}`;
+  if (life.merged) return life.delivery === "released" ? "Merged · release required" : "Merged · awaiting closure";
+  if (life.ready && life.pr) return "PR marked ready";
+  if (life.report === "done") return "Worker reported completion";
+  if (life.report) return reportWord(life.report);
+  if (worker?.status === "hibernated") return "Worker paused without a report";
+  if (worker?.status === "ended" || worker?.status === "failed") return "Worker stopped without a report";
+  return "";
+}
+
+const unblocks = (task) => (task.blocks.length && !task.life.merged ? `Unblocks ${task.blocks.map((b) => b.key).join(", ")}` : "");
 
 export function newestLine(task, now) {
-  const e = task.events.at(-1);
+  const e = task.events.findLast((event) => Object.hasOwn(EVENT_WORDS, event.name));
   const parts = [];
   if (e) {
     const facts = e.name === "report" || e.name === "ready" ? eventFacts(e) : "";

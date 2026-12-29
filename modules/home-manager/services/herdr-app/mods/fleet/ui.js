@@ -1,10 +1,10 @@
-// Small builders the Agents panel's views share: colors, marks, chips, buttons, the lifecycle strip. They draw
+// Small builders the Agents panel's views share: colors, marks, chips, buttons, current task activity. They draw
 // from a palette (theme()) and hold no state, so main.js and timeline.js stay about what the panel shows.
 // Sizes: text is never under 12 px (metadata 12, body 13, names 13 to 15); `muted` is for anything read, `dim` only
 // for separators and glyphs; every target is at least 24 px.
 
 import { div, svg, image } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { h_flex } from "gpui-base";
 import { theme, settings } from "herdr";
 import { agentWord, turnWord } from "./words.js";
 
@@ -39,7 +39,7 @@ const RESULT_COLOR = (t, result) => ({
 
 // Whose turn it is, as a color: the worker's, the orchestrator's, yours; waiting reads quiet; done by its result.
 export const turnColor = (t, task) => ({
-  worker: t.working, orch: t.accent, you: t.blocked, waiting: t.muted, slot: t.muted, queued: t.muted,
+  worker: t.working, reviewer: t.working, orch: t.accent, you: t.blocked, waiting: t.muted, slot: t.muted, queued: t.muted,
 }[task.turn] ?? RESULT_COLOR(t, task.life?.result));
 
 // A state as a mark that reads without its color.
@@ -127,17 +127,6 @@ export const section = (t, title, aside) => h_flex().gap(8).items_center().text_
   .when(Boolean(aside), (el) => el.child(div().text_color(t.muted).child(aside ?? "")))
   .child(div().flex_1().h(1).bg(t.border));
 
-// The lifecycle strip: the skill's stops, those passed in a quiet ink, the current one in the turn's color. Each
-// cell's width follows its label's length so 12 px labels fit a 368 px panel; `wide` is the detail's.
-export const STOPS = ["Dispatched", "Review", "PR", "Ready", "Merged", "Settled"];
-export function strip(t, task, width) {
-  const now = task.life.stop - 1;
-  const c = turnColor(t, task);
-  const weights = STOPS.map((s) => s.length + 1.5);
-  const room = Math.max(120, width - (STOPS.length - 1) * 3);
-  const sum = weights.reduce((a, b) => a + b, 0);
-  return h_flex().gap(3).children(STOPS.map((label, i) => v_flex().w(Math.floor(room * weights[i] / sum)).flex_none().gap(4)
-    .child(div().h(4).rounded(2).bg(i < now ? tint(t.muted, "99") : i === now ? c : t.input))
-    .child(div().text_size(META).truncate().text_color(i === now ? t.foreground : t.muted)
-      .when(i === now, (el) => el.font_medium()).child(label))));
-}
+// Current activity wraps within the card. The owner's chip and the agent rows already show routine work.
+// Keep history in the timeline so a local task never implies that review, publication or merge occurred.
+export const activityLine = (t, text) => div().min_w(0).text_size(BODY).line_height("18px").text_color(t.foreground).child(text);

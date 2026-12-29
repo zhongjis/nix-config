@@ -1,6 +1,6 @@
 // Agents panel: herdr-panda's right panel (`panel-body` child `fleet`), following the focused agent (the one picked in
 // the rail, or the focused pane's). An orchestrator draws its session: a header (state, mode, slots, source ticket,
-// progress), then its tasks down a spine, each with its worker, review rounds, PR, a labeled strip and whose turn it
+// progress), then its tasks down a spine, each with its worker, review rounds, PR, current activity and whose turn it
 // is. Any other agent draws the terminal tree of what it started; an agent with nothing under it, its own report.
 // A card opens a detail: your question and answer field, links, sessions and the task's timeline, beside the tree from
 // 640 px, else in its place with a way back. Session rows reach a live agent one way: Peek for one with no pane (a
@@ -23,14 +23,14 @@ import {
   agents, terminals, spaces, panes, settings, run, hc, exec, checking, window, nextCommand, layout, focused, shared, setShared, notify,
 } from "herdr";
 import { namer, termName } from "./name.js";
-import { agentWord, took, ago, turnWord, reasonWord } from "./words.js";
+import { agentWord, took, ago, turnWord } from "./words.js";
 import { Clock } from "./clock.js";
 import { sourceLabel } from "./tasks.js";
 import { hostOf, ownerOf } from "./tree.js";
 import { beadsDir, fleetMark, loadSession, liveHold, statusMs } from "./bd.js";
 import { revive } from "./revive.js";
 import {
-  buildRoots, descendants, isSolo, sessionView, slotsOf, prFor, prNumber, newestLine, timelineOf, pulsesOf,
+  buildRoots, descendants, isSolo, sessionView, slotsOf, prFor, prNumber, activityOf, newestLine, timelineOf, pulsesOf,
   answerState, answerMessage, reachOf,
 } from "./model.js";
 import { fixtureSession, fixtureTerms, fixtureHibernated } from "./fixtures.js";
@@ -39,7 +39,7 @@ import { expand, collapse, isExpanded, panelShows } from "./panel.js";
 import { Wide } from "./wide.js";
 import {
   META, BODY, NAME, ME, palette, tint, mono, agentColor, turnColor, glyph, tile, badge, keyChip, turnChip, prChip, button,
-  section, strip, ciMark,
+  section, activityLine, ciMark,
 } from "./ui.js";
 
 const POLL = 10000;
@@ -68,6 +68,8 @@ const reviewLabel = (task, r) => {
   const twin = task.reviewers.some((o) => o !== r && o.round === r.round);
   return `Review r${r.round}${twin ? ` · ${r.bead.assignee ?? r.bead.id}` : ""} · ${r.bead.status ?? "open"}`;
 };
+
+const taskAgentWord = (status) => status === "blocked" ? "Blocked" : agentWord(status);
 
 const coreTerminals = () => terminals().flatMap((k) => (typeof k.address === "string" ? [k] : []));
 
@@ -529,7 +531,7 @@ export default class Fleet extends View {
     if (solo) return frame.child(this.terminalDetail(ui, root.node, { solo: true }).flex_1().min_h(0)).child(this.footer(ui));
 
     const colW = side ? TREE : this.width;
-    const list = view ? this.taskList(ui, colW) : this.nodeList(ui, colW);
+    const list = view ? this.taskList(ui) : this.nodeList(ui, colW);
     const detail = openTask ? this.taskDetail(ui, openTask) : openNode ? this.terminalDetail(ui, openNode, {}) : null;
     if (!side && detail) return frame.child(detail.flex_1().min_h(0)).child(this.footer(ui));
     const head = this.header(ui);
@@ -623,9 +625,9 @@ export default class Fleet extends View {
     return null;
   }
 
-  taskList(ui, colW) {
+  taskList(ui) {
     const { t, view } = ui;
-    const rows = view.tasks.map((task, i) => this.taskRow(ui, task, i, view.tasks.length, colW));
+    const rows = view.tasks.map((task, i) => this.taskRow(ui, task, i, view.tasks.length));
     return v_flex().min_w(0).min_h(0)
       .child(this.warning(ui) ?? div())
       .child(rows.length === 0
@@ -633,7 +635,7 @@ export default class Fleet extends View {
         : v_flex().id("fleet-tasks").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.treeScroll).px(16).pt(16).pb(24).children(rows));
   }
 
-  taskRow(ui, task, i, count, colW) {
+  taskRow(ui, task, i, count) {
     const { t, now } = ui;
     const c = turnColor(t, task);
     const pulse = [...this.pulses.values()].filter((p) => p.taskId === task.id).sort((a, b) => b.born - a.born)[0] ?? null;
@@ -651,21 +653,20 @@ export default class Fleet extends View {
       .opacity(start ? 1 : 0)
       .transition("top", { duration: 650, easing: "ease-out" })
       .transition("opacity", { duration: 300, delay: 650 });
-    const cardW = colW - 32 - GUTTER - 26;
     const card = task.turn === "done" ? this.foldedCard(ui, task, pulse, start)
       : quiet && task.life.stop === 0 ? this.waitingCard(ui, task, pulse, start)
-        : this.activeCard(ui, task, pulse, start, cardW);
+        : this.activeCard(ui, task, pulse, start);
     return v_flex().relative().pl(GUTTER).pb(10).when(count > 1, (el) => el.child(spine)).child(node).when(Boolean(dot), (el) => el.child(dot)).child(card);
   }
 
   // The card's shell: its border, fill, the keyboard's ring and a pulse's flash.
-  shell(ui, task, { dashed = false, pulse, start }) {
+  shell(ui, task, { dashed = false, pulse, start, activity }) {
     const { t } = ui;
     const open = this.openId === task.id, cursor = this.cursor === task.id, ring = cursor && this.keys.is_focused();
     return v_flex().id(`task-${task.id}`).relative().w_full().min_w(0).rounded(12).border_1()
       .bg(open || ring ? t.selected : tint(t.foreground, "0e")).border_color(open ? t.accent : t.border)
       .cursor_pointer().hover((s) => s.border_color(open ? t.accent : t.input))
-      .role("button").accessibility_label(`${task.key}, ${turnWord(task)}, ${task.title}`)
+      .role("button").accessibility_label([task.key, turnWord(task), task.title, activity].filter(Boolean).join(", "))
       .on_click((_e, cx) => { this.keys.focus(); this.open(task.id, cx); })
       .when(dashed, (el) => el.border_dashed())
       .when(Boolean(pulse), (el) => el.child(div().id(`flash-${task.id}`).absolute().inset_0().rounded(12).border_1()
@@ -713,35 +714,34 @@ export default class Fleet extends View {
       .child(tile(t, w.term?.program ?? w.hibernated?.program ?? null, 18))
       .child(div().flex_1().min_w(0).truncate().text_size(META).text_color(t.foreground).child(ui.nameOf(w.term ?? w)))
       .child(h_flex().gap(5).items_center().flex_none().text_size(META).text_color(asleep ? t.muted : agentColor(t, w.status))
-        .child(glyph(w.status, agentColor(t, w.status), 12)).child(agentWord(w.status))
+        .child(glyph(w.status, agentColor(t, w.status), 12)).child(taskAgentWord(w.status))
         .when(Boolean(age), (el) => el.child(div().text_color(t.muted).child(age))))
       .when(asleep && Boolean(w.hibernated), (el) => el.child(button(t, `revive-${id}`, this.reviving.has(w.hibernated.address) ? "Reviving…" : "Revive",
         { h: 24, enabled: !this.reviving.has(w.hibernated.address), onClick: (cx) => this.reviveRow(w.hibernated, cx) })));
   }
 
-  activeCard(ui, task, pulse, start, cardW) {
+  activeCard(ui, task, pulse, start) {
     const { t, now } = ui;
     const prs = shared("panda-spaces.prs");
     const pr = task.life.pr ? prFor(prs, task.life.pr) : null;
     const prN = prNumber(task.life.pr);
     const pulseLine = pulse ? `${pulse.down ? "↓" : "↑"} ${pulse.kind || (pulse.down ? "sent" : "answered")}` : "";
     const dim = [pulseLine, newestLine(task, now)].filter(Boolean).join(" · ");
-    const ask = task.turn === "you" ? task.life.holdQuestion : null;
-    return this.shell(ui, task, { pulse, start }).px(12).py(10).gap(7)
-      .child(h_flex().gap(8).items_center().min_w(0)
+    const activity = activityOf(task);
+    return this.shell(ui, task, { pulse, start, activity }).px(12).py(10).gap(7)
+      .child(h_flex().gap(8).items_center().min_w(0).flex_wrap()
         .child(keyChip(t, task.key))
         .when(Boolean(prN), (el) => el.child(prChip(t, prN, pr)))
         .child(div().flex_1())
         .child(turnChip(t, task, `chip-${task.id}`)))
       .child(div().text_size(BODY).font_medium().line_height("18px").child(task.title))
-      .when(Boolean(ask), (el) => el.child(div().text_size(BODY).line_height("18px").text_color(t.foreground).child(`Asks: ${ask}`)))
-      .when(task.life.stop >= 1, (el) => el.child(strip(t, task, cardW)))
+      .when(Boolean(activity), (el) => el.child(activityLine(t, activity)))
       .child(this.workerLine(ui, task, task.worker, `w-${task.id}`) ?? div())
       .children(task.reviewers.map((r) => h_flex().gap(8).items_center().min_h(24).min_w(0).text_size(META).text_color(t.muted)
         .child(tile(t, r.worker?.term?.program ?? null, 18))
         .child(div().flex_1().min_w(0).truncate().child(reviewLabel(task, r)))
         .when(r.open && Boolean(r.worker) && r.worker.status !== "ended", (el) => el.child(div().flex_none().text_color(agentColor(t, r.worker.status))
-          .child(agentWord(r.worker.status))))))
+          .child(taskAgentWord(r.worker.status))))))
       .child(div().text_size(META).text_color(t.muted).truncate().child(dim));
   }
 
@@ -905,7 +905,7 @@ export default class Fleet extends View {
           .child(div().truncate().text_size(BODY).text_color(t.foreground).child(ui.nameOf(w.term ?? w)))
           .child(div().truncate().text_size(META).text_color(t.muted).child(label)))
         .child(h_flex().gap(5).items_center().flex_none().text_size(META).text_color(agentColor(t, w.status))
-          .child(glyph(w.status, agentColor(t, w.status))).child(agentWord(w.status))
+          .child(glyph(w.status, agentColor(t, w.status))).child(taskAgentWord(w.status))
           .when(since > 0 && live, (el) => el.child(div().text_color(t.muted).child(took(since, now))))))
       .when(buttons.length > 0 || (asleep && Boolean(w.hibernated)) || (!live && !asleep), (el) => el.child(h_flex().gap(8).pl(28)
         .children(buttons)
@@ -922,11 +922,11 @@ export default class Fleet extends View {
       .when(Boolean(extra), (el) => el.child(extra));
   }
 
-  // A task: your turn first, then its strip, links, sessions and timeline.
+  // A task: your turn first, then current activity, links, sessions and timeline.
   taskDetail(ui, task) {
-    const { t, now, side, root } = ui;
+    const { t, now, root } = ui;
     const route = answerState(task, { live: root.node.live, status: root.node.status });
-    const innerW = (side ? this.width - TREE - 1 : this.width) - 32;
+    const activity = task.turn === "you" || (route === "worker-prompt" && !task.life.hold) ? "" : activityOf(task);
     const prs = shared("panda-spaces.prs");
     const pr = task.life.pr ? prFor(prs, task.life.pr) : null;
     const prN = prNumber(task.life.pr);
@@ -973,13 +973,11 @@ export default class Fleet extends View {
     const fixed = v_flex().id("detail-fixed").flex_none().min_w(0).gap(14)
       .on_size_change((sz, cx) => { if (Math.abs(sz.height - this.fixedH) > 1) { this.fixedH = sz.height; cx.notify(); } })
       .child(v_flex().gap(8)
-        .child(h_flex().gap(8).items_center().flex_wrap().child(keyChip(t, task.key)).child(turnChip(t, task, "chip-detail"))
-          .when(Boolean(task.life.hold) && task.turn !== "you", (el) => el.child(div().text_size(META).text_color(t.blocked)
-            .child(`Held: ${reasonWord(task.life.hold === "blocked" ? "" : task.life.hold) || "Blocked"}`))))
+        .child(h_flex().gap(8).items_center().flex_wrap().child(keyChip(t, task.key)).child(turnChip(t, task, "chip-detail")))
         .child(div().text_size(NAME).font_semibold().line_height("21px").child(task.title)))
       .when(route === "answer" || route === "orch-blocked" || route === "no-orch", (el) => el.child(this.yourTurn(ui, task, route)))
       .when(route === "worker-prompt", (el) => el.child(this.workerPrompt(ui, task)))
-      .when(task.life.stop >= 1, (el) => el.child(strip(t, task, innerW)))
+      .when(Boolean(activity), (el) => el.child(activityLine(t, activity)))
       .when(Boolean(task.url) || Boolean(prN) || deps.length > 0, (el) => el.child(v_flex().gap(6)
         .child(h_flex().gap(8).flex_wrap()
           .when(Boolean(task.url), (r) => r.child(this.link(t, "link-ticket", `${ME}/external.svg`, task.key, (cx) => cx.open_url(task.url))))

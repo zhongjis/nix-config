@@ -431,7 +431,7 @@ export class Wide {
   // ----- small marks -----------------------------------------------------------------------------------------------
 
   tone(t, k) { return { orch: t.accent, worker: t.working, reviewer: t.ansi5 ?? t.accent, you: t.blocked, done: t.done }[k] ?? t.muted; }
-  turnInk(t, x) { return { worker: t.working, orch: t.accent, you: t.blocked, done: x.life.result === "failed" ? t.blocked : t.done }[x.turn] ?? t.muted; }
+  turnInk(t, x) { return { worker: t.working, reviewer: t.working, orch: t.accent, you: t.blocked, done: x.life.result === "failed" ? t.blocked : t.done }[x.turn] ?? t.muted; }
 
   // An agent is its harness's logo; the outline says what kind of agent it is: color, and shape (round reviewer).
   logo(t, role, harness, state, { id = null, title = "", size = 18 } = {}) {
