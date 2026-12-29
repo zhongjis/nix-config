@@ -10,7 +10,7 @@ import { test } from "node:test";
 import init from "../mods/panda-focus/integrations/pi.ts";
 
 const first = "task=job-1 agent=worker-a report=reply%3A1 kind=done";
-const second = "task=job-2 agent=worker-b report=- kind=terminal_error";
+const second = "task=job-2 agent=worker-b report=- kind=terminal_error count=4";
 const spawning = channel("tracing:child_process.spawn:start");
 
 function useFakeTimers(t) {

@@ -100,7 +100,7 @@ in {
     xdg.configFile."orch/config.toml".source = (pkgs.formats.toml {}).generate "orch-config.toml" {
       worker.default = {
         harness = "pi";
-        model = "openai/gpt-6.3-astra";
+        model = "cliproxyapi/gpt-6.3-astra";
         effort = "medium";
       };
       claude = {

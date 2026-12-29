@@ -27,7 +27,7 @@ export async function terminalSnapshot(terminal: string, env: NodeJS.ProcessEnv)
   }
 }
 
-const inboxPointer = /^task=\S+ agent=\S+ report=\S+ kind=\S+$/;
+const inboxPointer = /^task=\S+ agent=\S+ report=\S+ kind=(?:\S+|terminal_error count=[1-9]\d*)$/;
 const inboxRetryMs = 5_000;
 const inboxIdleMs = 60_000;
 
