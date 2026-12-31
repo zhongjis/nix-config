@@ -104,7 +104,7 @@ in {
       mkfifo done
       for command in "$hook" "exec $agy"; do
         rm -f result
-        sh -c "$command" <<<'{"session_id":"aa","conversationId":"aa"}'
+        sh -c "$command" <<<'{"session_id":"aa","conversationId":"aa","source":"startup"}'
         timeout 10 grep -q done done
         grep -q 'aa .*task=job agent=w report=r kind=done' result
       done

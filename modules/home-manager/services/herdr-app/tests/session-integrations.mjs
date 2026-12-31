@@ -398,6 +398,40 @@ test("codex: a nested codex exec leaves the label alone", () => {
   assert.doesNotMatch(codex(fixture(false), process.pid + 1), /label/);
 });
 
+// A /btw or /side chat fires SessionStart in the main conversation's process. `header` is its rollout's first line.
+for (const [name, source, header, claims] of [
+  ["new main without a transcript", "startup", null, true],
+  ["cleared main without a transcript", "clear", null, true],
+  ["resumed main", "resume", { thread_source: "user" }, true],
+  ["compacted main", "compact", { thread_source: "user" }, true],
+  ["main from before thread_source", "resume", {}, true],
+  ["ordinary fork", "fork", { thread_source: "user" }, true],
+  ["saved side chat", "fork", { thread_source: "tui_side_chat", attached_thread: true }, false],
+  ["resumed side chat", "resume", { thread_source: "tui_side_chat", attached_thread: true }, false],
+  ["compacted side chat", "compact", { thread_source: "tui_side_chat", attached_thread: true }, false],
+  ["temporary side chat", "fork", null, false],
+  ["compacted temporary side chat", "compact", null, false],
+  ["another session's transcript", "fork", { id: "other", thread_source: "user" }, false],
+  ["unreadable transcript", "fork", "missing", false],
+]) {
+  test(`codex: ${name} ${claims ? "claims the terminal" : "leaves the terminal alone"}`, () => {
+    const f = fixture(false), id = "01a1-ec05", transcript = join(f.root, "a rollout.jsonl");
+    writeFileSync(join(f.root, "labels.json"), JSON.stringify({ foreground: { pid: process.pid } }));
+    // Later lines can carry a parent's history, so only the first one counts.
+    if (header && header !== "missing") {
+      const lines = [{ type: "session_meta", payload: { id, ...header } }, { type: "session_meta", payload: { id, thread_source: claims ? "tui_side_chat" : "user" } }];
+      writeFileSync(transcript, lines.map((line) => JSON.stringify(line) + "\n").join(""));
+    }
+    const input = JSON.stringify({ session_id: id, source, transcript_path: header && transcript });
+    const out = execFileSync("sh", [join(dir, "codex.sh")], { env: f.env, input }).toString();
+    if (claims) assert.match(f.calls(), /label t1 resume=codex --no-daemon resume 01a1-ec05/);
+    else {
+      assert.equal(out, "");
+      assert.equal(existsSync(join(f.root, "calls")), false);
+    }
+  });
+}
+
 // agy.sh's parent is this test process: it plays the terminal's foreground agy, or a nested one.
 const agy = (f, fg) => {
   writeFileSync(join(f.root, "labels.json"), JSON.stringify({ foreground: { pid: fg } }));

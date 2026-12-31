@@ -40,7 +40,8 @@
       ${lib.optionalString (name == "codex") ''
         # queue rejects the hook trust flag added by our interactive Codex wrapper.
         if [[ ''${1:-} == queue ]]; then exec ${inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.codex}/bin/codex "$@"; fi
-        export HERDR_CODEX_PATH="$PATH"
+        # codex.sh needs jq to tell a /btw side chat from the main conversation.
+        export HERDR_CODEX_PATH="$PATH:${pkgs.jq}/bin"
       ''}
       ${lib.optionalString (lib.elem name ["claude" "pi" "codex"]) ''
         ${builtins.readFile ./scripts/inbox-launch.sh}

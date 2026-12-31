@@ -14,6 +14,19 @@ id=$(printf '%s' "$input" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\(
 # Codex runs hooks under a login shell, which can replace the shim's PATH.
 PATH="${HERDR_CODEX_PATH:-$PATH}"
 command -v hc >/dev/null || PATH="$PATH:$HOME/.local/bin"
+# A /btw or /side chat starts a session in the main conversation's process: it must not take the terminal, its label
+# or its inbox. A saved one says so on its transcript's first line; a temporary one has no transcript. A start that
+# can't be told apart leaves the terminal as it is.
+if command -v jq >/dev/null; then
+  case $(printf '%s' "$input" | jq -r '.source // empty' 2>/dev/null) in
+    startup | clear) ;;
+    *)
+      transcript=$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)
+      head -n 1 "$transcript" 2>/dev/null | jq -e --arg id "$id" \
+        '.payload.id == $id and .payload.thread_source != "tui_side_chat"' >/dev/null 2>&1 || exit 0
+      ;;
+  esac
+fi
 # The hook runs as a child of Codex itself: only the terminal's foreground Codex may label it.
 # Before Herdr records the foreground, its directly launched process is available as .pid.
 # Without jq the check is skipped, as a nested `codex exec` is rare.
