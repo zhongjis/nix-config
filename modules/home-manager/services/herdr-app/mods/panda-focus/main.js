@@ -955,8 +955,8 @@ export default class Focus extends View {
     for (const a of every) for (const k of descendants(all, a.address)) if (!listed.has(k.address)) subs.set(k.address, k);
     for (const k of subs.values()) this.clock.observe(k.address, kidStatus(k, listed), Number(k.status_ms) || 0, now);
     this.clock.prune([...every.map((a) => a.address), ...subs.keys()]);
-    const asked = this.clock.takePending();
-    if (asked.length) cx.spawn(async (cx) => { await Promise.allSettled(asked); cx.notify(); });
+    // The sleep takes the first of them out of this render too.
+    if (this.clock.waiting()) cx.spawn(async (cx) => { await cx.sleep(0); await this.clock.ask(); cx.notify(); });
     const coreAt = (a) => this.clock.since(a.address);
     // Seen changing, then; before that, the core's time of its last change (the clock's, not terminals()' status_ms,
     // which is only right as of the app's start).

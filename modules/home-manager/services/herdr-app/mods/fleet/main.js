@@ -466,8 +466,8 @@ export default class Fleet extends View {
       if (task.worker?.address && task.worker.term) observe(task.worker.address, task.worker.status);
       for (const r of task.reviewers) if (r.worker?.address && r.worker.term) observe(r.worker.address, r.worker.status);
     }
-    const asked = this.clock.takePending();
-    if (asked.length) cx.spawn(async (cx) => { await Promise.allSettled(asked); cx.notify(); });
+    // The sleep takes the first of them out of this render too.
+    if (this.clock.waiting()) cx.spawn(async (cx) => { await cx.sleep(0); await this.clock.ask(); cx.notify(); });
     // What isn't drawn any more is forgotten (its pulses' flips with it).
     this.clock.prune([...seen, ...terms.filter((k) => (k.state ?? "live") === "live").map((k) => k.address)]);
 

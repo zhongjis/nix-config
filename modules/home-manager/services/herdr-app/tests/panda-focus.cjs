@@ -35,7 +35,7 @@ const texts = (node) => typeof node === "string" ? [node] : node && typeof node 
 
 function fixture(props = {}, shared = {}) {
   const f = { now: 1000, shared, rows: [], terms: [], panes: [], jobs: [], hc: [], notes: [], overlays: [], calls: [], timers: [], data: new Map(), win: { visible: true, active: true } };
-  const cx = { notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }), spawn: (fn) => f.jobs.push(fn),
+  const cx = { notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }), spawn: (fn) => f.jobs.push(fn), sleep: async () => {},
     timer: { every: () => ({}), after: (ms, fn) => { f.timers.push([ms, fn]); return { cancel() {} }; } } };
   const RealDate = Date;
   const FakeDate = class extends RealDate { constructor(...a) { super(...(a.length ? a : [f.now])); } static now() { return f.now; } };

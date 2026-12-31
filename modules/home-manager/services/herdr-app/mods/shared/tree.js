@@ -19,10 +19,19 @@ export function ownerOf(all, address) {
   return all.find((k) => k.address === address)?.labels?.["orch-owner"] || address;
 }
 
+// The live terminal of each conversation, null when several claim it; worked out once per list, as `families` below.
+const hosts = new WeakMap();
 export function hostOf(all, owner) {
   if (!owner?.startsWith("conv-")) return owner;
-  const hosts = all.filter((k) => (k.state ?? "live") === "live" && k.labels?.["orch-owner"] === owner);
-  return hosts.length === 1 ? hosts[0].address : null;
+  let host = hosts.get(all);
+  if (!host) {
+    hosts.set(all, host = new Map());
+    for (const k of all) {
+      const own = k.labels?.["orch-owner"];
+      if (own && (k.state ?? "live") === "live") host.set(own, host.has(own) ? null : k.address);
+    }
+  }
+  return host.get(owner) ?? null;
 }
 
 export function parentOf(all, child) {
