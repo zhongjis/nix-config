@@ -21,13 +21,6 @@
           exec ${lib.getExe pkgs.context7-mcp} "$@"
       '');
     };
-    shadcn = {
-      command = lib.getExe (pkgs.writeShellScriptBin "shadcn-mcp" ''
-        export PATH="${lib.makeBinPath [pkgs.nodejs_24]}''${PATH:+:$PATH}"
-        exec ${pkgs.nodejs_24}/bin/npx "$@"
-      '');
-      args = ["--yes" "shadcn@latest" "mcp"];
-    };
   };
 
   # MCPs only for work profile

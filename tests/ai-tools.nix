@@ -355,8 +355,8 @@ in {
     };
     expected = {
       installed = [false true false true false];
-      personal = ["context7" "icm" "linear" "shadcn"];
-      work = ["context7" "icm" "shadcn"];
+      personal = ["context7" "icm" "linear"];
+      work = ["context7" "icm"];
       memory = true;
     };
   };
