@@ -34,9 +34,9 @@ const find = (node, id) => {
 const texts = (node) => typeof node === "string" ? [node] : node && typeof node === "object" ? node.items.flatMap(texts) : [];
 
 function fixture(props = {}, shared = {}) {
-  const f = { now: 1000, shared, rows: [], terms: [], panes: [], jobs: [], hc: [], notes: [], overlays: [], calls: [], timers: [], data: new Map(), win: { visible: true, active: true } };
+  const f = { pressed: {}, now: 1000, shared, rows: [], terms: [], panes: [], jobs: [], hc: [], notes: [], overlays: [], calls: [], timers: [], every: [], data: new Map(), win: { visible: true, active: true } };
   const cx = { notify() {}, stop_propagation() {}, focus_handle: () => ({ focus() {} }), spawn: (fn) => f.jobs.push(fn), sleep: async () => {},
-    timer: { every: () => ({}), after: (ms, fn) => { f.timers.push([ms, fn]); return { cancel() {} }; } } };
+    timer: { every: (ms, fn) => { f.every.push([ms, fn]); return {}; }, after: (ms, fn) => { f.timers.push([ms, fn]); return { cancel() {} }; } } };
   const RealDate = Date;
   const FakeDate = class extends RealDate { constructor(...a) { super(...(a.length ? a : [f.now])); } static now() { return f.now; } };
   const env = {
@@ -63,13 +63,19 @@ function fixture(props = {}, shared = {}) {
     hc: async (args) => {
       f.hc.push(args);
       await f.onHc?.(args);
-      if (args[0] === "get" && f.get?.[args[1]]) return { code: 0, stdout: JSON.stringify(f.get[args[1]]) };
-      if (args[0] === "keys" && f.afterKeys) f.screen = f.afterKeys;
+      const t = f.get?.[args[1]] ?? f.terms.find((t) => t.address === args[1]);
+      // As the core: the terminal, or its not_found. A terminal's status there is the report terminals() has apart.
+      if (args[0] === "get") return t ? { code: 0, stdout: JSON.stringify(f.get?.[args[1]] ?? { ...t, status: t.report ?? null }) } : { code: 3, stdout: "" };
+      // `afterKeys`: the agent exits on its last exit key, and says this.
+      if (args[0] === "keys" && f.afterKeys) {
+        const n = (f.pressed[args[1]] = (f.pressed[args[1]] ?? 0) + 1);
+        if (n >= (["claude-code", "copilot"].includes((t.report ?? t.status)?.app) ? 2 : 1)) { t.state = "finished"; f.screen = f.afterKeys; }
+      }
       return args[0] === "read" ? { code: 0, stdout: f.screen ?? "" } : { code: 0, stdout: "" };
     },
   };
-  const strip = (s) => s.replace(/^import .*;\r?\n/gm, "").replace(/export (function|const|class) /g, "$1 ");
-  const src = ["tree", "terminal", "events", "words", "tasks", "name", "clock"].map((m) => strip(fs.readFileSync(path.join(dir, `${m}.js`), "utf8"))).join("")
+  const strip = (s) => s.replace(/^import .*;\r?\n/gm, "").replace(/export ((?:async )?function|const|class) /g, "$1 ");
+  const src = ["tree", "terminal", "events", "words", "tasks", "name", "clock", "exit", "closed"].map((m) => strip(fs.readFileSync(path.join(dir, `${m}.js`), "utf8"))).join("")
     + strip(fs.readFileSync(path.join(dir, "main.js"), "utf8")).replace("export default class", "globalThis.Mod = class");
   f.env = env;
   vm.runInContext(src, vm.createContext(env));
@@ -92,7 +98,7 @@ function fixture(props = {}, shared = {}) {
   f.add = (address, status = "idle", app = "claude-code") => {
     const row = { address, status, app, space: "s1", pane: `p-${address}`, program: {}, focused: false };
     f.rows.push(row);
-    f.terms.push({ address, state: "live", status, status_ms: 100, turn: 0, labels: {} });
+    f.terms.push({ address, state: "live", status, report: { app, state: status }, foreground: { name: app, pid: f.terms.length + 1 }, status_ms: 100, turn: 0, labels: {} });
     return row;
   };
   f.render = (now = f.now) => { f.now = now; return (f.tree = f.mod.render(cx)); };
@@ -100,6 +106,13 @@ function fixture(props = {}, shared = {}) {
   // The core answers labels as `hc label` would.
   f.land = async () => { await f.drain(); for (const [cmd, addr, ...kv] of f.hc) if (cmd === "label") for (const s of kv) { const [k, v] = s.split("="); f.terms.find((t) => t.address === addr).labels[k] = v; } };
   f.cx = cx;
+  // The sidebar's 2s timers; a terminal whose agent came up on `line`'s session.
+  f.tick = (now = f.now) => { f.now = now; for (const [ms, fn] of f.every) if (ms === 2000 && !/STARTUP/.test(fn)) fn(cx); };
+  f.up = (address, line) => f.terms.push({ address, state: "live", status: "idle", foreground: { name: "pi" }, labels: { resume: line } });
+  f.keys = () => f.hc.filter((x) => x[0] === "keys").length;
+  f.closed = () => f.shared["panda-focus.closed"] ?? [];
+  f.ran = (name) => f.calls.filter(([c]) => c === name);
+  f.pickSnooze = (address, until = 5000, more = {}) => { f.shared["panda-focus.snooze"] = { address, until, at: f.now, ...more }; f.render(); };
   return f;
 }
 
@@ -116,7 +129,7 @@ test("settling again retires again; 'closing' only while it runs", async () => {
   assert.equal(f.terms[0].labels.settled, "");
   const keys = () => f.hc.filter((x) => x[0] === "keys").length, before = keys();
   f.mod.settleKey(f.cx);
-  assert.ok(f.mod.closing.has("A"), "the second settle exits it again");
+  assert.ok(f.mod.exits.has("A"), "the second settle exits it again");
   await f.land();
   assert.equal(keys(), before + 2);
 });
@@ -181,7 +194,7 @@ test("the menu snoozes the agent it was opened for", async () => {
   f.render(1000);
   assert.ok(find(f.tree, "nap-A") || !find(f.tree, "card-A"), "hidden at once");
   await f.drain();
-  assert.deepEqual(Array.from(f.hc.at(-1)), ["label", "A", "snoozed=3601000:1000"]);
+  assert.ok(f.hc.some((x) => x.join(" ") === "label A snoozed=3601000:1000"));
   assert.equal(shared["panda-focus.snooze"], null);
 });
 
@@ -429,7 +442,10 @@ test("next-needs goes to the next stuck agent or waiting task, wrapping; snooze 
   // Nothing needs the person.
   f.shared["orch.summary"] = {}; f.rows[1].focused = true; f.rows[0].focused = false; f.render(); f.mod.needsKey(f.cx);
   assert.equal(f.notes.at(-1).title, "Nothing needs you");
-  // Snooze opens the menu for the one in view, but not while it needs the person.
+  // Snooze opens the menu for the one in view, but not while it works or needs the person.
+  f.mod.snoozeKey(f.cx);
+  assert.match(f.notes.at(-1).body, /it is working/);
+  f.rows[1].status = "idle"; f.terms[1].status = "idle"; f.terms[1].labels["orch-owner"] = "conv-1"; f.render();
   f.mod.snoozeKey(f.cx);
   assert.equal(f.overlays.at(-1).props.snooze, "O");
   assert.equal(f.overlays.at(-1).mod, "panda-focus");
@@ -459,7 +475,8 @@ test("Undo batches settles, resumes an exited agent, and cancels an exit before 
   assert.equal(f.shared["panda-focus.undo"].at, 2000);
   await f.command("undo"); await f.land();
   assert.equal(f.shared["panda-focus.undo"], null);
-  assert.equal(f.shared["panda-focus.closed"].length, 0);
+  f.up("N", "pi --session first-session"); f.tick();
+  assert.equal(f.shared["panda-focus.closed"].length, 0, "forgotten once its session is up");
   assert.equal(f.terms[1].labels.settled, "");
   assert.ok(!f.hc.some(([c, address]) => c === "keys" && address === "B"));
   assert.equal(f.calls.filter(([c]) => c === "tab.new").length, 1);
@@ -494,6 +511,7 @@ test("Undo during exit waits for the resume line after the keys", async () => {
   };
   f.render(); await f.command("settle"); await f.land();
   assert.equal(f.calls.find(([c]) => c === "tab.new")[1].argv.join(" "), "pi --session late-session");
+  f.up("N", "pi --session late-session"); f.tick();
   assert.equal(f.shared["panda-focus.closed"].length, 0);
 });
 
@@ -627,4 +645,241 @@ test("the cards' times are due again when the first of them reads differently", 
   assert.equal(f.mod.agesAt, 1000 + 120000, "1m until 2m");
   f.render(1000 + 90 * 60000);
   assert.equal(f.mod.agesAt, 1000 + 120 * 60000, "1h until 2h");
+});
+
+// One idle Pi in view, in its own pane, that exits on ctrl+d.
+function one(labels = {}) {
+  const f = fixture(), a = f.add("A", "idle", "pi"); a.focused = true;
+  f.hasFolder = true; f.terms[0].cwd = "/project"; Object.assign(f.terms[0].labels, labels);
+  f.panes.push({ pane: "p-A", terminal: "A", tab: "tb1" });
+  f.env.spaces = () => [{ id: "s1", name: "Space", tabs: [{ id: "tb0", panes: 1 }, { id: "tb1", panes: 1 }] }];
+  f.afterKeys = "To resume this session: pi --session s1";
+  f.render();
+  return f;
+}
+const until = async (f, n = 0) => { await f.land(); f.render(f.now + n); };
+
+test("an exit stops between keys when work arrives, in the agent or a sub-agent, and the agent comes back", async () => {
+  for (const arrive of [(f) => { f.terms[0].report.state = "working"; }, (f) => { f.terms[0].turn = 1; },
+    (f) => f.terms.push({ address: "K", parent: "A", state: "live", status: "blocked", labels: {} })]) {
+    const f = fixture(), a = f.add("A"); a.focused = true; f.afterKeys = LINE;
+    f.onHc = async ([c]) => { if (c === "keys") arrive(f); };
+    f.render(); f.mod.settleKey(f.cx); await until(f); await until(f);
+    assert.equal(f.keys(), 1);
+    assert.equal(f.terms[0].labels.settled, "");
+    assert.deepEqual([f.closed().length, f.ran("pane.close").length], [0, 0]);
+    assert.equal(f.notes.at(-1).title, "Not settled");
+  }
+});
+
+test("background jobs: the warning names them, Cancel changes nothing, and going ahead covers only those shown", async () => {
+  const f = one({ bg: "2", resume: "pi --session s1" });
+  f.mod.settleKey(f.cx); await f.drain();
+  assert.deepEqual([f.keys(), f.terms[0].labels.settled, f.shared["panda-focus.undo"]], [0, undefined, undefined]);
+  let ask = f.popup();
+  assert.ok(texts(ask.tree).includes("2 background jobs are running. Closing this agent may stop them."));
+  ask.click(ask.tree, "warn-cancel"); f.render(); await f.drain();
+  assert.ok(!f.hc.some(([c]) => c === "keys" || c === "label"));
+  // A third job started after the warning opened: asked again, nothing sent.
+  f.terms[0].labels.bg = "3";
+  ask.click(ask.tree, "warn-close"); f.render(); await f.drain();
+  assert.equal(f.keys(), 0);
+  ask = f.popup(); assert.ok(texts(ask.tree)[0].startsWith("3 background jobs"));
+  ask.click(ask.tree, "warn-close"); f.render(); await f.land();
+  assert.equal(f.keys(), 1); assert.equal(f.closed().length, 1);
+});
+
+test("a job that starts as the exit does is asked about too, and one job on a snooze reads right", async () => {
+  const f = one({ resume: "pi --session s1" });
+  f.onHc = async ([c]) => { if (c === "read") f.terms[0].labels.bg = "1"; };
+  f.pickSnooze("A"); await until(f);
+  assert.equal(f.keys(), 0); assert.equal(f.terms[0].labels.snoozed, "");
+  const ask = f.popup();
+  assert.equal(texts(ask.tree)[0], "1 background job is running. Closing this agent may stop it, and it won't restart when it wakes.");
+  ask.click(ask.tree, "warn-close"); f.render(); await until(f);
+  assert.equal(f.closed()[0].wake, 5000);
+});
+
+test("Clean up asks once for all its agents with background jobs", async () => {
+  const f = fixture();
+  for (const x of ["A", "B", "C"]) { f.add(x, "idle", "pi"); f.terms.at(-1).labels = { settled: "500:0", resume: `pi --session s${x}`, ...(x !== "C" && { bg: "1" }) }; f.panes.push({ pane: `p-${x}`, terminal: x, tab: x }); }
+  f.env.spaces = () => [{ id: "s1", tabs: ["A", "B", "C", "D"].map((id) => ({ id, panes: 1 })) }];
+  f.afterKeys = "bye"; f.render();
+  f.shared["panda-focus.action"] = { kind: "cleanup", group: "settled", keys: ["A", "B", "C"] }; f.render(); await f.drain();
+  assert.deepEqual([f.keys(), f.overlays.length], [0, 1]);
+  const ask = f.popup(); assert.equal(texts(ask.tree)[0], "2 background jobs are running. Closing these agents may stop them.");
+  ask.click(ask.tree, "warn-close"); f.render(); await f.drain();
+  assert.deepEqual([f.keys(), f.ran("pane.close").length, f.closed().length], [3, 3, 0]);
+});
+
+test("a second Settle press calls the exit off before its keys, and reopens it once when the agent exited anyway", async () => {
+  const early = one({ resume: "pi --session s1" });
+  early.mod.settleKey(early.cx); early.render(); early.mod.settleKey(early.cx); await until(early);
+  assert.deepEqual([early.keys(), early.closed().length, early.terms[0].labels.settled, early.notes.length], [0, 0, "", 0]);
+  const late = one({ resume: "pi --session s1" });
+  late.onHc = async ([c]) => { if (c === "keys") { late.render(); late.mod.settleKey(late.cx); } };
+  late.mod.settleKey(late.cx); await until(late);
+  assert.equal(late.ran("tab.new").length, 1);
+  assert.equal(late.ran("pane.close").length, 1);
+});
+
+test("the pane closes only on proof of the exit, with the session known before it", async () => {
+  // Reads and keys fail; an old session's line is on screen.
+  const f = one({ resume: "pi --session s1" }), hc = f.env.hc; f.screen = "pi --session old"; f.afterKeys = null;
+  f.env.hc = async (args) => { const r = await hc(args); return args[0] === "read" || args[0] === "keys" ? { code: 1, stdout: "", stderr: "" } : r; };
+  f.mod.settleKey(f.cx); await until(f);
+  assert.deepEqual([f.closed().length, f.ran("pane.close").length, f.notes.at(-1).title], [0, 0, "Settled, still running"]);
+  // It exited, and nothing legible is left on screen but the old line: the label still says which session.
+  const g = one({ resume: "pi --session s1" }); g.screen = "pi --session old"; g.afterKeys = "pi --session old";
+  g.mod.settleKey(g.cx); await until(g);
+  assert.equal(g.closed()[0].argv.join(" "), "pi --session s1");
+  // Its own words contradict the label: nothing is saved, and the pane stays.
+  const h = one({ resume: "pi --session s1" }); h.afterKeys = "pi --session s2";
+  h.mod.settleKey(h.cx); await until(h);
+  assert.deepEqual([h.closed().length, h.ran("pane.close").length, h.notes.at(-1).title], [0, 0, "Couldn't keep the conversation"]);
+  // No label, and only a line that was there before.
+  const i = one(); i.screen = i.afterKeys = "pi --session old";
+  i.mod.settleKey(i.cx); await until(i);
+  assert.deepEqual([i.closed().length, i.ran("pane.close").length], [0, 0]);
+});
+
+test("an agent with a draft in its prompt stays open: Claude Code, Pi and Codex get ctrl+d, never ctrl+c", async () => {
+  for (const app of ["claude-code", "pi", "codex"]) {
+    const f = fixture(), a = f.add("A", "idle", app); a.focused = true;
+    f.render(); f.mod.settleKey(f.cx); await until(f);
+    assert.ok(f.keys() > 0 && f.hc.filter(([c]) => c === "keys").every((x) => x[2] === "ctrl+d"));
+    assert.equal(f.notes.at(-1).title, "Settled, still running");
+  }
+});
+
+test("the reboot pass leaves an agent being exited alone", async () => {
+  const f = one({ resume: "pi --session s1", "resume.pid": "1" });
+  f.mod.settleKey(f.cx);
+  f.terms[0].pid = 2; f.terms[0].foreground = { name: "zsh" };
+  f.mod.sessions(f.cx); await f.jobs.pop()(f.cx);
+  assert.ok(!f.hc.some(([c]) => c === "send"));
+});
+
+const kept = (over = {}) => ({ key: "k1", title: "Past", space: "s1", cwd: "/project", argv: ["pi", "--session", "s1"], at: 10, ...over });
+
+test("a closed conversation starts once, and its row goes only when its session is up", async () => {
+  const f = fixture({}, { "panda-focus.closed": [kept()] }); f.hasFolder = true; f.mod.open = true; f.render();
+  f.click(f.tree, "closed-k1"); f.click(f.tree, "closed-k1"); await f.drain(); f.render();
+  f.click(f.tree, "closed-k1"); await f.drain();
+  assert.equal(f.ran("tab.new").length, 1);
+  assert.ok(texts(find(f.tree, "closed-k1")).includes("starting"));
+  f.up("X", "pi --session other"); f.tick(5000);
+  assert.equal(f.closed().length, 1, "another launch isn't this one");
+  f.up("N", "pi --session s1"); f.tick(6000);
+  assert.equal(f.closed().length, 0);
+});
+
+test("a launch that never comes up frees its row after 90 seconds and says so", async () => {
+  const f = fixture({}, { "panda-focus.closed": [kept()] }); f.hasFolder = true; f.mod.open = true; f.render();
+  f.click(f.tree, "closed-k1"); await f.drain(); f.tick(1000 + 89000); assert.equal(f.notes.length, 0);
+  f.tick(1000 + 90000); f.render();
+  assert.equal(f.notes.at(-1).title, "Couldn't resume the agent");
+  f.click(f.tree, "closed-k1"); await f.drain();
+  assert.equal(f.ran("tab.new").length, 2, "it can be tried again");
+});
+
+test("a conversation already running is shown, not started; one whose folder is gone is kept", async () => {
+  const f = fixture({}, { "panda-focus.closed": [kept()] }); f.hasFolder = true; f.mod.open = true;
+  f.up("N", "pi --session s1"); f.render(); f.click(f.tree, "closed-k1"); await f.drain();
+  assert.deepEqual([f.ran("tab.new").length, f.ran("agent.focus")[0][1].terminal, f.closed().length], [0, "N", 0]);
+  const g = fixture({}, { "panda-focus.closed": [kept()] }); g.mod.open = true; g.render();
+  g.click(g.tree, "closed-k1"); await g.drain();
+  assert.equal(g.notes.at(-1).title, "Can't resume");
+  assert.deepEqual([g.closed().length, g.closed()[0].starting], [1, undefined]);
+});
+
+test("a resume line that can't be sent after a reboot leaves a row at once", async () => {
+  const f = fixture(), hc = f.env.hc; f.terms.push({ address: "A", state: "live", labels: {} });
+  f.env.hc = async (args) => (args[0] === "send" ? { code: 1, stderr: "no", stdout: "" } : hc(args));
+  await f.mod.restore({ address: "A", pid: 2, cwd: "/w", labels: { resume: "pi --session s1", "resume.pid": "1" }, foreground: { name: "zsh" } });
+  assert.equal(f.closed()[0].argv.join(" "), "pi --session s1");
+});
+
+test("Snooze closes the agent and shows its card again when due; a click resumes it", async () => {
+  const f = one({ resume: "pi --session s1" }); f.mod.napOpen = f.mod.open = true;
+  f.pickSnooze("A", 5000); assert.ok(!find(f.tree, "card-A"), "hidden at once");
+  await f.land(); f.rows.length = 0; f.render(2000);
+  assert.equal(f.ran("pane.close").length, 1);
+  const { key, wake } = f.closed()[0]; assert.equal(wake, 5000);
+  assert.ok(find(f.tree, "snoozed-header") && find(f.tree, `closed-${key}`) && !find(f.tree, `due-${key}`));
+  // Herdr closed and opened again past the time: the row alone brings it back.
+  const g = fixture({}, f.shared); g.hasFolder = true; g.render(9000);
+  assert.ok(find(g.tree, `due-${key}`) && !find(g.tree, "snoozed-header"));
+  assert.ok(!texts(g.tree).includes("Nothing needs you."));
+  assert.equal(g.ran("tab.new").length, 0, "it never starts by itself");
+  g.click(g.tree, `due-${key}`); await g.drain();
+  assert.equal(g.ran("tab.new").length, 1);
+  g.env.layout = () => ({ id: "sidebar", size: { px: 76 } }); g.render();
+  assert.ok(find(g.tree, `rail-${key}`), "the rail shows it too");
+});
+
+test("a snoozed conversation can be resumed early or settled, and Clean up leaves it alone", async () => {
+  const f = fixture({}, { "panda-focus.closed": [kept({ wake: 5000 })] }); f.hasFolder = true; f.mod.napOpen = f.mod.open = true; f.render();
+  f.shared["panda-focus.action"] = { kind: "cleanup", group: "settled", keys: ["k1"] }; f.render(); await f.drain();
+  assert.equal(f.closed().length, 1);
+  assert.equal(find(f.tree, "settled-cleanup"), null);
+  f.mod.hovered = "k1"; f.render(); f.click(f.tree, "settle-k1"); f.render(9000);
+  assert.ok(!find(f.tree, "due-k1") && !find(f.tree, "snoozed-header") && find(f.tree, "closed-k1"));
+  const g = fixture({}, { "panda-focus.closed": [kept({ wake: 5000 })] }); g.hasFolder = true; g.mod.napOpen = true; g.render();
+  g.click(g.tree, "closed-k1"); await g.drain();
+  assert.equal(g.ran("tab.new").length, 1);
+});
+
+test("Wake during a snooze's exit brings the conversation back once", async () => {
+  const f = one({ resume: "pi --session s1" });
+  f.onHc = async ([c]) => { if (c === "keys") { f.render(); f.mod.wakeKey(f.cx); } };
+  f.pickSnooze("A", 5000); await until(f);
+  assert.equal(f.ran("tab.new").length, 1);
+});
+
+test("a snooze that can't close the agent hides it while it runs, and says so", async () => {
+  const f = one(); f.afterKeys = null; f.pickSnooze("A", 5000); await until(f);
+  assert.equal(f.terms[0].labels.snoozed, "5000:1000");
+  assert.equal(f.notes.at(-1).title, "Snoozed, still running");
+  // Another program is only hidden, even while it works, as before.
+  const g = fixture(); g.add("G", "working", "agy"); g.pickSnooze("G"); await until(g);
+  assert.deepEqual([g.keys(), g.terms[0].labels.snoozed, g.notes.length], [0, "5000:1000", 0]);
+});
+
+test("workers are refused Settle, Snooze and Clean up; an orchestrator is snoozed only when its conversation can come back", async () => {
+  const f = one({ orch: "O", "orch-context": "orch:worker", resume: "pi --session s1" });
+  f.mod.settleKey(f.cx); f.mod.snoozeKey(f.cx); f.pickSnooze("A"); await f.land();
+  f.terms[0].labels.settled = "500:0"; f.rows[0].focused = false;
+  f.shared["panda-focus.action"] = { kind: "cleanup", group: "settled", keys: ["A"] }; f.render(); await f.land();
+  assert.deepEqual([f.keys(), f.overlays.length, f.ran("pane.close").length], [0, 0, 0]);
+  assert.deepEqual(f.notes.map((n) => n.title), ["Can't settle", "Can't snooze", "Can't snooze"]);
+  assert.ok(f.notes.every((n) => /its orchestrator closes it/.test(n.body)));
+  const g = one({ "orch-context": "orch:orchestrator", resume: "pi --session s1" });
+  g.mod.snoozeKey(g.cx); assert.match(g.notes.at(-1).body, /can't be resumed/);
+  g.terms[0].labels["orch-owner"] = "conv-1"; g.render(); g.mod.snoozeKey(g.cx);
+  assert.equal(g.overlays.at(-1).props.snooze, "A");
+});
+
+const sleeper = () => ({ address: "W", state: "live", name: "w", parent: "O", cwd: "/w", turn: 1, labels: { hibernate: "ok", resume: LINE },
+  status: { app: "claude-code", state: "idle" }, status_ms: 1, foreground: { name: "claude" }, argv: ["env", "ORCH_BEAD=bd-1", "claude"] });
+
+test("a worker is listed as hibernated only once its line is saved and its terminal finished", async () => {
+  const f = fixture(), W = sleeper(), hc = f.env.hc; f.get = { W }; f.afterKeys = LINE;
+  f.env.hc = async (args) => (args[0] === "label" && /^resume=/.test(args[2]) ? { code: 1, stdout: "", stderr: "" } : hc(args));
+  await f.mod.hibernate(W, { address: "W" });
+  assert.equal(f.shared["panda-focus.hibernated"], undefined);
+  assert.match(f.notes.at(-1).body, /couldn't be saved: env ORCH_BEAD=bd-1 claude --resume/);
+  // One with a background job is left running, silently.
+  const g = fixture(), busy = sleeper(); busy.labels.bg = "1"; g.get = { W: busy }; g.now = 10 * 60000;
+  assert.equal(g.mod.sleepy(busy), false);
+  await g.mod.hibernate(busy, { address: "W" });
+  assert.deepEqual([g.keys(), g.notes.length], [0, 0]);
+});
+
+test("a hibernated worker's row survives a failed read, and goes when the worker is gone or revived", async () => {
+  const f = fixture({}, { "panda-focus.hibernated": [{ address: "W" }, { address: "G" }, { address: "R" }] }), hc = f.env.hc;
+  f.get = { R: { address: "R", state: "live", labels: {} } };
+  f.env.hc = async (args) => (args[1] === "W" ? { code: 1, stdout: "", stderr: "busy" } : hc(args));
+  f.mod.sessions(f.cx); await f.drain();
+  assert.deepEqual(f.shared["panda-focus.hibernated"].map((r) => r.address), ["W"]);
 });
