@@ -1,10 +1,11 @@
 // The shared bd.js loaders against a fake `bd` (exec is stubbed; no database is touched): an orchestrator's session is
 // its newest open epic, the rail's summary read and the panel's full read give the same task rows for closed, idle and
-// hibernated tasks, a read costs one batched `bd show`, and liveHold reads the bead's current question. Made-up data.
+// hibernated tasks, a read costs one batched `bd show` and one query for the closed tasks, unchanged beads are not parsed
+// again, and liveHold reads the bead's current question. Made-up data.
 // Run: node modules/home-manager/services/herdr-app/tests/agents-bd.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { buildTasks, summary } from "../mods/shared/tasks.js";
+import { buildTasks, eventsFor, summary } from "../mods/shared/tasks.js";
 
 // bd.js imports exec and hc from "herdr": load it with those taken from globalThis, its own imports made absolute.
 const shared = new URL("../mods/shared/", import.meta.url);
@@ -27,7 +28,7 @@ globalThis.__herdr = {
   },
 };
 const bdjs = await import(`data:text/javascript;base64,${Buffer.from(src).toString("base64")}`);
-const { loadSession, loadSummaries, loadFleet, loadEpic, liveHold, newestEpic, bdConfig } = bdjs;
+const { loadSession, loadSummaries, loadFleet, loadEpic, loadTask, liveHold, newestEpic, bdConfig } = bdjs;
 
 const at = (min) => new Date(Date.parse("2026-01-01T00:00:00Z") + min * 60000).toISOString();
 const comment = (id, text, min, author = "o-O") => ({ id, text, created_at: at(min), author });
@@ -75,6 +76,20 @@ function bd(argv) {
   if (cmd === "list" && opt("--parent")) return db.tasks[opt("--parent")] ?? [];
   if (cmd === "list" && opt("--has-metadata-key")) return all().filter((b) => b.metadata[opt("--has-metadata-key")]);
   if (cmd === "list" && rest.includes("--flat")) return all();
+  // The closed tasks' query: the newest first line of each kind of event.
+  if (cmd === "sql" && rest[1].includes("ROW_NUMBER")) {
+    if (db.noShort) return undefined;
+    return Object.entries(db.comments).filter(([id]) => rest[1].includes(`'${id}'`)).flatMap(([id, list]) => {
+      const lines = list.map((c) => ({ ...c, issue_id: id, text: c.text.split("\n")[0] })), kind = (c) => c.text.split(" ")[0];
+      return lines.filter((c, i) => !lines.slice(i + 1).some((d) => kind(d) === kind(c)));
+    });
+  }
+  // The review beads of the asked epics' tasks.
+  if (cmd === "sql" && rest[1].includes("review_task")) {
+    if (db.noShort) return undefined;
+    const tasks = Object.entries(db.tasks).filter(([epic]) => rest[1].includes(`'${epic}'`)).flatMap(([, list]) => list.map((b) => b.id));
+    return all().filter((b) => tasks.includes(b.metadata?.review_task));
+  }
   if (cmd === "sql") return db.sql;
   if (cmd === "show") {
     const ids = rest.filter((x) => !x.startsWith("--"));
@@ -96,9 +111,50 @@ assert.equal(session.beads[1].metadata.pr_url, "https://example.test/o/r/pull/2"
 assert.deepEqual(session.deps.b2, [{ id: "b1", type: "blocks", status: "closed" }]);
 assert.deepEqual(session.reviews.b3.map((r) => r.id), ["rv1"]);
 assert.equal(session.comments.b4[2].id, "c8", "comments keep their ids");
-// Cost: the epic list, the review beads, the children, one batched show (deps and comments together).
-assert.deepEqual(calls.map((c) => c.slice(0, 2).join(" ")), ["list --type", "list --has-metadata-key", "list --parent", "show e-new"]);
+// Cost: the epic list, the review beads, the children, the closed tasks' query, one batched show (deps and comments
+// together) of the others.
+assert.deepEqual(calls.map((c) => c.slice(0, 2).join(" ")), ["list --type", "sql --readonly", "list --parent", "sql --readonly", "show e-new"]);
 assert.ok(calls.at(-1).includes("--include-comments") && calls.at(-1).includes("rv1"));
+assert.ok(!calls.at(-1).includes("b1"), "a closed task's history isn't read");
+assert.deepEqual([...session.short], ["b1"]);
+
+// A closed task is short: the same row as from its whole history, which loadTask or `full` gives.
+db.comments.b1 = [comment("h1", "event=dispatched agent=w-one terminal=W1", 101), comment("h2", "event=report kind=question", 102, "w-one"),
+  comment("h3", "event=report kind=pr-opened pr=https://example.test/o/r/pull/1\n\nLong words", 103, "w-one"), comment("h4", "event=settled result=succeeded", 104)];
+db.tasks["e-new"][0].dependencies = [{ issue_id: "b1", depends_on_id: "b2", type: "blocks" }, { issue_id: "b1", depends_on_id: "e-new", type: "parent-child" }];
+db.deps.b1 = [{ id: "b2", dependency_type: "blocks", status: "in_progress" }];
+{
+  const bare = { terms: [], listed: new Map(), hibernated: [], now: 0 };
+  const row = ({ session: s }) => { const { events, ...rest } = buildTasks({ ...s, ...bare })[0]; return rest; };
+  const cut = await loadSession("O", "/beads"), full = await loadSession("O", "/beads", null, ["b1"]);
+  assert.deepEqual([cut.session.comments.b1.length, full.session.comments.b1.length, full.session.short.size], [3, 4, 0]);
+  assert.deepEqual(row(cut), row(full));
+  assert.equal(row(cut).life.result, "succeeded");
+  assert.deepEqual(await loadTask("/beads", "b1"), { comments: full.session.comments.b1, deps: full.session.deps.b1 });
+  // Without that query (an older bd) every task is read whole.
+  db.noShort = true;
+  const old = await loadSession("O", "/beads");
+  assert.deepEqual([old.session.comments.b1.length, old.session.short.size], [4, 0]);
+  assert.deepEqual(row(old), row(full));
+  db.noShort = false;
+}
+
+// Read again after one bead changed: only its comments are parsed, short tasks included.
+{
+  const plain = answer;
+  answer = (argv) => { const out = bd(argv); return out === undefined ? { code: 1, stdout: "", stderr: "unknown" } : { code: 0, stdout: JSON.stringify(out, null, 2), stderr: "" }; };
+  const again = { was: new Map(), now: new Map() }, before = (await loadSession("O", "/beads", again)).session;
+  db.comments.b2.push(comment("c10", "event=ready pr=https://example.test/o/r/pull/2", 150));
+  const after = (await loadSession("O", "/beads", { was: again.now, now: new Map() })).session;
+  for (const id of ["b1", "b3", "b4", "rv1"]) assert.equal(eventsFor(after.comments[id]), eventsFor(before.comments[id]), `${id} is not parsed again`);
+  assert.equal(eventsFor(after.comments.b2).length, 3);
+  // The sidebar's read reuses them the same way.
+  const one = { was: new Map(), now: new Map() }, x = await loadSummaries(["O"], "/beads", one);
+  const y = await loadSummaries(["O"], "/beads", { was: one.now, now: new Map() });
+  assert.equal(y.get("O").session.comments.b1, x.get("O").session.comments.b1);
+  answer = plain;
+}
+db = fakeDb();
 
 // Fleet view's reads: every bead with its comments' last act and harness, then one epic whole (a closed task's reviews too).
 const fleet = await loadFleet("/beads");

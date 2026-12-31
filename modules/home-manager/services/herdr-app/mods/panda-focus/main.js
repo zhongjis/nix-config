@@ -346,7 +346,8 @@ export default class Focus extends View {
         // always read.
         const mark = await fleetMark(this.dir), key = mark && JSON.stringify([mark, [...owners].sort()]);
         if (!key || this.beads?.key !== key) {
-          const read = await loadSummaries(owners, this.dir);
+          const texts = new Map(), read = await loadSummaries(owners, this.dir, { was: this.texts ?? new Map(), now: texts, pause: () => cx.sleep(0) });
+          this.texts = texts;
           this.beads = { key: owners.every((o) => read.has(o)) ? key : null, read };
         }
         const sessions = this.beads.read;

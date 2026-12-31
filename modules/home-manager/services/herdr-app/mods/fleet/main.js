@@ -27,7 +27,7 @@ import { agentWord, took, ago, turnWord } from "./words.js";
 import { Clock } from "./clock.js";
 import { sourceLabel } from "./tasks.js";
 import { hostOf, ownerOf } from "./tree.js";
-import { beadsDir, fleetMark, loadSession, liveHold, statusMs } from "./bd.js";
+import { beadsDir, fleetMark, loadSession, loadTask, liveHold, statusMs } from "./bd.js";
 import { revive } from "./revive.js";
 import {
   buildRoots, descendants, isSolo, sessionView, slotsOf, prFor, prNumber, activityOf, newestLine, timelineOf, pulsesOf,
@@ -97,10 +97,13 @@ export default class Fleet extends View {
     this.mode = "live";
     this.fixtureAt = Date.now();
     this.wasShown = false;
-    // Live sessions by orchestrator address: { session, extra, error, at }; the last answer is kept while one runs.
+    // Live sessions by orchestrator address: { session, extra, error, at, texts }; the last answer is kept while one
+    // runs. texts: what the read was made from, for the next one (bd.js Again).
     this.data = new Map();
     // Addresses being read now, and the one last asked for on show.
     this.loading = new Set();
+    // The opened closed task whose whole history is being read, or failed to be: { id, error } | null.
+    this.history = null;
     this.askedFor = null;
     this.beadsDir = null;
     this.orchAddr = null;
@@ -201,17 +204,41 @@ export default class Fleet extends View {
     if (!this.data.has(owner)) cx.notify();
     const startedAt = Date.now();
     cx.spawn(async (cx) => {
-      const before = this.data.get(owner);
       try {
         if (this.beadsDir === null) this.beadsDir = await beadsDir();
         const mark = poll ? await fleetMark(this.beadsDir) : null;
-        const { session, extra } = mark && mark === before?.mark && !before.error ? before : await loadSession(owner, this.beadsDir);
-        this.data.set(owner, { session, extra, mark, error: null, at: Date.now(), startedAt });
+        const before = this.data.get(owner);
+        if (mark && mark === before?.mark && !before.error) this.data.set(owner, { ...before, at: Date.now(), startedAt });
+        else {
+          const texts = new Map(), again = { was: before?.texts ?? new Map(), now: texts, pause: () => cx.sleep(0) };
+          const { session, extra } = await loadSession(owner, this.beadsDir, again, this.openId ? [this.openId] : []);
+          this.data.set(owner, { session, extra, mark, error: null, at: Date.now(), startedAt, texts });
+        }
       } catch (e) {
-        this.data.set(owner, { session: before?.session ?? null, extra: before?.extra ?? 0, at: before?.at ?? 0,
+        const before = this.data.get(owner);
+        this.data.set(owner, { session: before?.session ?? null, extra: before?.extra ?? 0, at: before?.at ?? 0, texts: before?.texts,
           error: e instanceof Error ? e.message : String(e) });
       }
       this.loading.delete(owner);
+      cx.notify();
+    });
+  }
+
+  // A closed task's session holds only what its row shows (bd.js Session.short): reads the rest once it is opened. Later
+  // reads of the session keep it whole while it stays open.
+  loadHistory(cx, owner, id) {
+    cx.spawn(async (cx) => {
+      let error = null;
+      try {
+        if (this.beadsDir === null) this.beadsDir = await beadsDir();
+        const { comments, deps } = await loadTask(this.beadsDir, id);
+        const now = this.data.get(owner), session = now?.session;
+        if (session?.short?.has(id)) {
+          this.data.set(owner, { ...now, session: { ...session, comments: { ...session.comments, [id]: comments },
+            deps: { ...session.deps, [id]: deps }, short: new Set([...session.short].filter((x) => x !== id)) } });
+        }
+      } catch (e) { error = e instanceof Error ? e.message : String(e); }
+      if (this.history?.id === id) this.history = error ? { id, error } : null;
       cx.notify();
     });
   }
@@ -510,12 +537,18 @@ export default class Fleet extends View {
     }
     if (this.openId && !solo && !ids.includes(this.openId)) this.closeDetail();
     const openTask = view && this.openId ? view.tasks.find((x) => x.id === this.openId) ?? null : null;
+    const partial = Boolean(openTask && session?.short?.has(openTask.id));
+    if (partial && this.history?.id !== openTask.id) {
+      const id = openTask.id;
+      this.history = { id, error: null };
+      cx.timer.after(0, (cx) => this.loadHistory(cx, owner, id));
+    } else if (!openTask) this.history = null;
     const openNode = !view && root && this.openId ? descendants(root.node).find((n) => n.id === this.openId) ?? null : null;
 
     const side = this.width >= SIDE_AT;
     const slotsUsed = view?.mode?.max ? slotsOf(fixture ? fixtureTerms() : terms, fixture ? "tfx0" : selAddr) : 0;
     const reach = (address) => reachOf(address, panes(), focused()?.tab ?? null);
-    const ui = { t, now, side, root, view, orch, fixture, loaded, slotsUsed, nameOf, reach };
+    const ui = { t, now, side, root, view, orch, fixture, loaded, slotsUsed, nameOf, reach, partial };
     this.shownDetail = null;
     const frame = v_flex().id("fleet").track_focus(this.keys).on_key_down((e, cx) => this.onKey(e, cx))
       .on_size_change((sz, cx) => {
@@ -922,6 +955,16 @@ export default class Fleet extends View {
       .when(Boolean(extra), (el) => el.child(extra));
   }
 
+  // In the timeline's place until the task's whole history is read.
+  historyWait(t) {
+    const error = this.history?.error;
+    return { head: section(t, "Timeline", null), rows: [error
+      ? h_flex().id("history-error").gap(8).items_center().text_size(META).text_color(t.blocked)
+        .child(div().flex_1().min_w(0).child(`Couldn't read its history: ${error}`))
+        .child(button(t, "history-retry", "Retry", { h: 24, onClick: (cx) => { this.history = null; cx.notify(); } }))
+      : div().id("history-wait").text_size(META).text_color(t.muted).child("Reading its history…")] };
+  }
+
   // A task: your turn first, then current activity, links, sessions and timeline.
   taskDetail(ui, task) {
     const { t, now, root } = ui;
@@ -937,14 +980,14 @@ export default class Fleet extends View {
     // The timeline stays at its end: on open, and when it grows while it was at the end.
     const sc = this.tlScroll;
     const atEnd = sc.offset().y + sc.viewport_size().height >= sc.content_size().height - 1;
-    if (data.count !== this.tlCount) { if (this.tlCount === 0 || atEnd) this.tlJump = true; this.tlCount = data.count; }
+    if (!ui.partial && data.count !== this.tlCount) { if (this.tlCount === 0 || atEnd) this.tlJump = true; this.tlCount = data.count; }
     const programs = { worker: task.worker?.term?.program ?? null, reviewer: task.reviewers[0]?.worker?.term?.program ?? null };
     const on = {
       filter: (k, cx) => { this.tl.filter = k; this.tlJump = true; cx.notify(); },
       round: (key, open, cx) => { this.tl.rounds.set(key, open); cx.notify(); },
       event: (key, cx) => { if (this.tl.ev.has(key)) this.tl.ev.delete(key); else this.tl.ev.add(key); cx.notify(); },
     };
-    const timeline = timelineView(t, data, this.tl, programs, on);
+    const timeline = ui.partial ? this.historyWait(t) : timelineView(t, data, this.tl, programs, on);
     // A reviewer reused across rounds is one session: its row names every round it held.
     const byWorker = new Map();
     for (const r of task.reviewers) {
@@ -1009,7 +1052,7 @@ export default class Fleet extends View {
         .child(fixed).child(rows.flex_1().min_h(0).pb(20).overflow_y_scrollbar().track_scroll(sc));
     // The newest event, once the layout is measured (a jump spent on the wrong element would be lost): a direct child of
     // whichever area scrolls (after the fixed part and its spacer when the detail scrolls whole).
-    if (this.tlJump && this.tl.last >= 0 && measured) { this.tlJump = false; sc.scroll_to_item(this.tl.last + (short ? 2 : 0)); }
+    if (this.tlJump && !ui.partial && this.tl.last >= 0 && measured) { this.tlJump = false; sc.scroll_to_item(this.tl.last + (short ? 2 : 0)); }
     return v_flex().id("fleet-detail").min_h(0).bg(t.chrome)
       .on_size_change((sz, cx) => { if (Math.abs(sz.height - this.detailH) > 1) { this.detailH = sz.height; cx.notify(); } })
       .child(this.bar(ui, `${task.key} · ${root.node.name}`))

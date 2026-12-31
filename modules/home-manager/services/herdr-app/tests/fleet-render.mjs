@@ -102,6 +102,7 @@ const herdr = {
     const argv = cmd === "/usr/bin/env" ? args.slice(2) : args;
     w.bd.push(argv);
     if (argv[0] === "sql" && argv[2].includes("DOLT_HASHOF_DB")) return { code: 0, stdout: JSON.stringify([{ mark: w.mark }]), stderr: "" };
+    if (argv[0] === "show" && w.failShow) return { code: 1, stdout: "", stderr: "database is locked" };
     if (argv[0] === "show") return { code: 0, stdout: JSON.stringify(bdShow(argv[1])), stderr: "" };
     return { code: 0, stdout: "[]", stderr: "" };
   },
@@ -451,5 +452,36 @@ w.terminals[0].labels["orch-owner"] = "conv-other";
 await drain();
 assert.match(fleet.note.text, /orchestrator changed/);
 assert.ok(!w.hc.some(args => args[0] === "send"), "never answer a different conversation");
+
+// A closed task holds only what its row shows until it is opened: then its whole history is read, once, outside render.
+w.terminals[0].labels["orch-owner"] = "conv-demo";
+const closedTask = { ...session.beads[0], id: "b9", status: "closed", title: "Finished", external_ref: undefined, metadata: {} };
+const shortSession = () => ({ ...session, epic: { ...session.epic, metadata: owned.metadata }, beads: [...session.beads, closedTask],
+  comments: { ...session.comments, b9: [{ id: "s1", text: "event=settled result=succeeded", created_at: iso(-5), author: "o-O" }] }, short: new Set(["b9"]) });
+const put = () => fleet.data.set("conv-demo", { session: shortSession(), extra: 0, error: null, at: now });
+const runNow = async () => { for (const [ms, fn] of timers.splice(0)) if (ms === 0) fn(cx); await drain(); };
+const reads = () => w.bd.filter((a) => a[0] === "show" && a[1] === "b9").length;
+fleet.closeDetail();
+put(); render(); await runNow();
+put(); w.bd.length = 0; fleet.open("b9", cx);
+tree = render();
+assert.ok(find(tree, "history-wait") && !find(tree, "tf-all"), "the timeline waits");
+assert.equal(reads(), 0, "nothing is read during render");
+await runNow();
+tree = render();
+assert.ok(!find(tree, "history-wait") && find(tree, "tf-all"), "then the timeline draws");
+render(); await runNow();
+assert.equal(reads(), 1, "and it is read once");
+// A failed read says so, and waits for Retry.
+fleet.closeDetail(); render(); put();
+w.failShow = true;
+fleet.open("b9", cx); render(); await runNow();
+tree = render(); await runNow();
+assert.ok(find(tree, "history-error"));
+assert.equal(reads(), 2, "no retry by itself");
+w.failShow = false;
+find(tree, "history-retry").handlers.on_click({}, cx);
+render(); await runNow();
+assert.ok(find(render(), "tf-all"));
 
 console.log("fleet-render: ok");
