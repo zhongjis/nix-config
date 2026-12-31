@@ -10,6 +10,7 @@
   # myHomeManager.services.swaync.enable = true;
   myHomeManager.services.dunst.enable = true;
   myHomeManager.services.waybar.enable = true;
+  myHomeManager.services.handy.enable = true;
 
   myHomeManager.gtk.enable = true;
 }
