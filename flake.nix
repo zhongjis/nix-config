@@ -81,9 +81,9 @@
     };
 
     ## hyprland
-    hyprland.url = "github:hyprwm/Hyprland/v0.57.0";
+    hyprland.url = "github:hyprwm/Hyprland/v0.57.2";
     hyprland-plugins = {
-      url = "github:hyprwm/hyprland-plugins/d2427d4d15b36df40468f5a58bbd67cdba19835d";
+      url = "github:hyprwm/hyprland-plugins/2e03a09a92ba8b0adcd2840a69d84ffc2174b886";
       inputs.hyprland.follows = "hyprland";
     };
     hy3 = {
