@@ -77,12 +77,14 @@
     # TypeScript/JavaScript
     typescript = {
       enable = true;
+      lsp.servers = ["typescript-go"];
       extraDiagnostics.enable = false;
       extensions.ts-error-translator.enable = true;
       format.type = ["prettier"];
     };
     tsx = {
       enable = true;
+      lsp.servers = ["typescript-go"];
       extraDiagnostics.enable = false;
     };
   };
@@ -158,17 +160,22 @@
       maven.downloadSources = true;
       autobuild.enabled = true;
     };
-    typescript-language-server.init_options.preferences = {
-      includeCompletionsForModuleExports = true;
-      includeCompletionsForImportStatements = true;
-      includePackageJsonAutoImports = "auto";
-      includeInlayParameterNameHints = "all";
-      includeInlayParameterNameHintsWhenArgumentMatchesName = false;
-      includeInlayFunctionParameterTypeHints = true;
-      includeInlayVariableTypeHints = true;
-      includeInlayPropertyDeclarationTypeHints = true;
-      includeInlayFunctionLikeReturnTypeHints = true;
-      includeInlayEnumMemberValueHints = true;
+    typescript-go.settings.typescript = {
+      suggest = {
+        autoImports = true;
+        includeCompletionsForImportStatements = true;
+      };
+      inlayHints = {
+        parameterNames = {
+          enabled = "all";
+          suppressWhenArgumentMatchesName = true;
+        };
+        parameterTypes.enabled = true;
+        variableTypes.enabled = true;
+        propertyDeclarationTypes.enabled = true;
+        functionLikeReturnTypes.enabled = true;
+        enumMemberValues.enabled = true;
+      };
     };
   };
 

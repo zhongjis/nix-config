@@ -57,19 +57,40 @@ local function run()
   assert(vim.wait(5000, function() return lines()[1] == "echo 5" end), "lf uses shfmt")
   eq(vim.fn.readfile(file), { "echo 3" }, "manual format does not save")
 
-  local ts = vim.lsp.config["typescript-language-server"]
+  local ts = vim.lsp.config["typescript-go"]
   for _, ft in ipairs({ "typescript", "javascript", "typescriptreact", "javascriptreact" }) do
     assert(vim.tbl_contains(ts.filetypes, ft), "TypeScript server missing " .. ft)
   end
-  local preferences = ts.init_options.preferences
-  eq(preferences.includeCompletionsForModuleExports, true, "module auto imports")
-  eq(preferences.includeCompletionsForImportStatements, true, "import completions")
-  eq(preferences.includePackageJsonAutoImports, "auto", "package auto imports")
-  eq(preferences.includeInlayParameterNameHints, "all", "parameter hints")
-  eq(preferences.includeInlayParameterNameHintsWhenArgumentMatchesName, false, "suppress redundant hints")
-  for _, name in ipairs({ "FunctionParameterType", "VariableType", "PropertyDeclarationType", "FunctionLikeReturnType", "EnumMemberValue" }) do
-    eq(preferences["includeInlay" .. name .. "Hints"], true, name .. " hints")
+  assert(vim.lsp.is_enabled("typescript-go"), "native TypeScript server enabled")
+  assert(not vim.lsp.is_enabled("typescript-language-server"), "no competing TypeScript server")
+  -- Real server: diagnostics arrive and the hint settings take effect.
+  local project = root .. "/ts"
+  vim.fn.mkdir(project, "p")
+  vim.fn.writefile({ '{ "compilerOptions": { "strict": true } }' }, project .. "/tsconfig.json")
+  vim.fn.writefile({
+    "function add(first: number, second: number) { return first + second; }",
+    "const first = 1;",
+    "const sum = add(first, 2);",
+    "const wrong: string = sum;",
+  }, project .. "/index.ts")
+  vim.cmd.edit(project .. "/index.ts")
+  assert(vim.wait(15000, function() return #vim.diagnostic.get(0) > 0 end), "TypeScript diagnostics arrive")
+  eq(vim.diagnostic.get(0)[1].code, 2322, "type error reported")
+  local tsClient = vim.lsp.get_clients({ bufnr = 0, name = "typescript-go" })[1]
+  local response = tsClient:request_sync("textDocument/inlayHint", {
+    textDocument = vim.lsp.util.make_text_document_params(0),
+    range = { start = { line = 0, character = 0 }, ["end"] = { line = 4, character = 0 } },
+  }, 5000, 0)
+  local labels = {}
+  for _, hint in ipairs(response.result or {}) do
+    local label = hint.label
+    if type(label) == "table" then
+      label = table.concat(vim.tbl_map(function(part) return part.value end, label))
+    end
+    table.insert(labels, vim.trim(label))
   end
+  table.sort(labels)
+  eq(labels, { ": number", ": number", "second:" }, "return, variable and parameter hints, redundant hint suppressed")
   local python = vim.lsp.config.basedpyright.settings.basedpyright
   eq(python.analysis.typeCheckingMode, "standard", "standard Python checking")
   eq(python.analysis.autoImportCompletions, true, "Python auto imports")

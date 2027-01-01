@@ -61,13 +61,10 @@
 
     typescript = {
       command = [
-        (lib.getExe pkgs.typescript-language-server)
+        (lib.getExe' pkgs.typescript "tsc")
+        "--lsp"
         "--stdio"
       ];
-      # One tsserver per workspace: drops the separate syntax-only tsserver process.
-      initialization = {
-        tsserver.useSyntaxServer = "never";
-      };
       extensions = [
         ".ts"
         ".tsx"
