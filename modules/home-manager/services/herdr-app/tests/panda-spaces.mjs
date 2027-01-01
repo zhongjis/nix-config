@@ -31,7 +31,7 @@ async function module(path) {
 const { firstTerminal, firstFolder } = await module("../mods/panda-spaces/terminal.js");
 const { Repositories } = await module("../mods/panda-spaces/repos.js");
 // main.js against stand-ins: each native module exports whatever main.js imports from it.
-let liveSpaces = [], livePanes = [], runs = [];
+let liveSpaces = [], livePanes = [], liveFocus, runs = [];
 // Record the element tree and interaction handlers at the native GPUI boundary.
 function element() {
   const node = { attrs: {}, children: [] };
@@ -44,7 +44,7 @@ function element() {
   return el;
 }
 const stand = { div: element, h_flex: element, v_flex: element, svg: element,
-  spaces: () => liveSpaces, panes: () => livePanes, window: () => ({ active: true }), run: (name, args) => runs.push([name, args]), home: () => "/home/me",
+  spaces: () => liveSpaces, panes: () => livePanes, focused: () => liveFocus, window: () => ({ active: true }), run: (name, args) => runs.push([name, args]), home: () => "/home/me",
   shared: (key) => published.get(key), setShared: (key, value) => published.set(key, value) };
 const mainSrc = await readFile(new URL("../mods/panda-spaces/main.js", import.meta.url), "utf8");
 const natives = {};
@@ -229,10 +229,16 @@ assert.equal(JSON.stringify(repos.groups[JSON.stringify(["vps", "/r/.git"])].wor
   livePanes = [pane("p1", "a", { status: "working", program: { agent: true } }), pane("p2", "b"), { pane: "p3", tab: "b", terminal: null, mod: "files" }];
   runs = [];
   view.go({ id: "s" }, cx);
-  assert.equal(JSON.stringify(runs), JSON.stringify([["space.select", { id: "s" }], ["pane.focus", { pane: "p2" }]]));
+  assert.deepEqual(structuredClone(runs), [["space.select", { id: "s" }], ["tab.move", { id: "b", index: 1 }], ["pane.focus", { pane: "p2" }]]);
+
+  livePanes = [pane("p1", "a"), pane("p2", "b")];
+  runs = [];
+  view.go({ id: "s" }, cx);
+  assert.deepEqual(structuredClone(runs), [["space.select", { id: "s" }], ["pane.focus", { pane: "p1" }]]);
 
   // Only an agent: a shell tab in the repo's main checkout (the live folder is a removed worktree).
-  livePanes = [pane("p1", "a", { status: "idle", cwd: "/wt (deleted)" })];
+  liveFocus = { space: "s", tab: "a", pane: "p1" };
+  livePanes = [pane("p1", "a", { status: "idle", focused: true, cwd: "/wt (deleted)" })];
   view.gone[JSON.stringify([null, "/wt"])] = { main: "/repo", worktree: true };
   onExec = (_c, args) => ({ code: args[1] === "/repo" ? 0 : 1 });
   runs = [];
@@ -240,6 +246,25 @@ assert.equal(JSON.stringify(repos.groups[JSON.stringify(["vps", "/r/.git"])].wor
   view.go({ id: "s" }, cx);
   await Promise.all(spawned);
   assert.equal(JSON.stringify(runs), JSON.stringify([["space.select", { id: "s" }], ["space.select", { id: "s" }], ["tab.new", { space: "s", focus: true, folder: "/repo" }]]));
+
+  // A prior tab now has a terminal, but only the new shell should move, even after switching spaces.
+  liveFocus = { space: "other", tab: "elsewhere" };
+  livePanes.push(pane("p2", "b"));
+  liveSpaces[0].tabs.push({ id: "new" });
+  runs = [];
+  view.moveOpenedShells(liveSpaces, livePanes, Date.now());
+  livePanes.push(pane("p4", "new"));
+  view.moveOpenedShells(liveSpaces, livePanes, Date.now());
+  view.moveOpenedShells(liveSpaces, livePanes, Date.now());
+  assert.deepEqual(structuredClone(runs), [["tab.move", { id: "new", index: 1 }]]);
+
+  // Navigation during the folder check must not be undone when tab.new runs.
+  livePanes.length = 1;
+  liveFocus = { space: "s", tab: "a", pane: "p1" };
+  view.go({ id: "s" }, cx);
+  liveFocus = { space: "s", tab: "b" };
+  await Promise.all(spawned);
+  assert.deepEqual(structuredClone(runs.at(-1)), ["tab.new", { space: "s", focus: false, folder: "/repo" }]);
 }
 
 // Every place of a machine is asked about in one process, and reads as `git status` would say it.

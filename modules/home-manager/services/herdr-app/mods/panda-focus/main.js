@@ -42,7 +42,7 @@ import { v_flex, h_flex, Scrollbar, ScrollHandle, Input, InputState } from "gpui
 import { agents, terminals, panes, spaces, focused, run, openOverlay, closeOverlay, checking, hc, exec, notify, theme, shared, setShared, setAgentOrder, props, nextCommand, settings, layout, window } from "herdr";
 import { namer, termName } from "./name.js";
 import { ownerOf, hostOf, kidStatus, descendants, treeStatus, isOrchName } from "./tree.js";
-import { firstFolder } from "./terminal.js";
+import { firstFolder, firstTerminal } from "./terminal.js";
 import { agentWord, ago, took } from "./words.js";
 import { buildTasks, summary } from "./tasks.js";
 import { Clock } from "./clock.js";
@@ -920,14 +920,14 @@ export default class Focus extends View {
       .filter((x) => x.jobs && !(approved?.[x.address]?.turn === x.turn && approved[x.address].jobs === x.jobs));
     // The menu's pick (snoozeMenu) or the warning's go-ahead: hidden at once, then exited.
     const pick = shared(SNOOZE);
+    let snoozing;
     if (pick) {
       setShared(SNOOZE, null);
       const a = every.find((a) => a.address === pick.address), why = a && noSnooze(a), jobs = a && !why ? unasked([a], pick.approved) : [];
       if (why) cx.spawn(async () => notify({ title: "Can't snooze", body: `${title(a)}: ${why}.`, level: "info" }));
       else if (jobs.length) cx.spawn(async () => this.warn(SNOOZE, pick, jobs));
       else if (a) {
-        this.setLabel("snoozed", a.address, `${pick.until}:${pick.at}`, cx);
-        this.exit(a, cx, { wake: pick.until, approved: pick.approved?.[a.address] });
+        snoozing = a; // Keep its place until the sidebar order is known.
       }
     }
     // Pinned meanwhile: it stays.
@@ -988,6 +988,33 @@ export default class Focus extends View {
     const awake = rest.filter((a) => !settledAt(a) && !snoozedAt(a));
     const out = awake.filter((a) => !working(a)).sort(newest);
     const work = awake.filter(working).sort((x, y) => begun(y) - begun(x) || byAddress(x, y));
+    // Use the live terminal, not the tab (which can contain several agents) or a stale render's focus.
+    const advance = (xs, cards = [...pinned, ...out, ...work]) => {
+      const current = focused();
+      const from = xs.find((a) => current ? a.address === current.terminal : a.focused);
+      if (!from) return false;
+      const leaving = new Set(xs.map((a) => a.address));
+      const i = cards.findIndex((a) => a.address === from.address);
+      const next = [...cards.slice(i + 1), ...cards.slice(0, i)].find((a) => !leaving.has(a.address));
+      if (next) run("agent.focus", { terminal: next.address });
+      else {
+        const space = spaces().find((s) => s.active && s.id === from.space);
+        if (!space) return false;
+        const shell = firstTerminal(space, panes().filter((p) => !listed.has(p.terminal) && !this.exits.has(p.terminal)));
+        if (shell) run("pane.focus", { pane: shell.pane });
+        else run("tab.new", { space: space.id });
+      }
+      return true;
+    };
+    if (snoozing) {
+      const cards = [...pinned, ...out, ...work];
+      cx.spawn(async () => advance([snoozing], cards));
+      this.setLabel("snoozed", snoozing.address, `${pick.until}:${pick.at}`, cx);
+      this.exit(snoozing, cx, { wake: pick.until, approved: pick.approved?.[snoozing.address] });
+      const shelf = working(snoozing) ? work : out;
+      const i = shelf.indexOf(snoozing);
+      if (i >= 0) shelf.splice(i, 1);
+    }
     // Snoozed, soonest to wake first; working or not, it stays here until it wakes.
     const closed = closedRows(), napping = closed.filter((r) => isNapping(r, now));
     const nap = rest.filter((a) => !settledAt(a) && snoozedAt(a)).sort((x, y) => snoozedAt(x)[0] - snoozedAt(y)[0] || byAddress(x, y));
@@ -1087,11 +1114,7 @@ export default class Focus extends View {
         return this.exit(a, cx, { approved: approved?.[a.address] });
       });
       this.recordUndo(entries, cx);
-      const cards = [...pinned, ...out, ...busyRows], i = cards.findIndex((a) => a.focused);
-      if (i < 0 || !xs.includes(cards[i])) return false;
-      const next = [...cards.slice(i + 1), ...cards.slice(0, i)].find((a) => !xs.includes(a));
-      if (next) run("agent.focus", { terminal: next.address });
-      return Boolean(next);
+      return advance(xs);
     };
     // The settle key: the agent in view, as its card's Settle (finished, unpinned) or its settled row's undo.
     this.settleKey = (cx) => {

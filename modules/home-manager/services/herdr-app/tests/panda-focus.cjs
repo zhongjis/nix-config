@@ -454,6 +454,52 @@ test("next-needs goes to the next stuck agent or waiting task, wrapping; snooze 
   assert.equal(f.notes.at(-1).title, "Can't snooze");
 });
 
+test("snooze advances from the card's sidebar position across spaces, before hiding it", async () => {
+  const f = fixture();
+  f.add("B", "idle", "other").space = "s2";
+  f.add("A", "idle", "other").focused = true;
+  f.add("P").pinned = true;
+  f.focus = { terminal: "A", pane: "p-A", space: "s1" };
+  f.render(); f.pickSnooze("A"); await f.drain();
+  assert.deepEqual(f.ran("agent.focus").map(([, x]) => x.terminal), ["B"]);
+});
+
+test("settle skips the whole batch, including across the wrap, but visits folded Working", async () => {
+  const f = fixture();
+  f.add("P").pinned = true;
+  f.add("A", "idle", "other").focused = true;
+  f.add("B", "idle", "other");
+  f.add("W", "working");
+  f.shared["panda-focus.action"] = { kind: "settle", addresses: ["A", "B"] };
+  f.render(); await f.drain();
+  assert.equal(f.ran("agent.focus")[0][1].terminal, "W");
+  f.rows[1].focused = false; f.rows[3].focused = true; f.rows[3].app = "other";
+  f.pickSnooze("W"); await f.drain();
+  assert.equal(f.ran("agent.focus")[1][1].terminal, "P");
+});
+
+test("parking a background split doesn't move focus, even if the card was focused at render", async () => {
+  const f = fixture();
+  f.add("A", "idle", "other").focused = true;
+  f.add("B"); f.render();
+  f.focus = { terminal: "shell", pane: "split", space: "s1" };
+  f.mod.settleKey(f.cx); await f.drain();
+  f.pickSnooze("B"); await f.drain();
+  assert.deepEqual(f.calls, []);
+});
+
+test("the last card reuses a terminal split or opens one shell in the current space", async () => {
+  for (const split of [true, false]) {
+    const f = fixture();
+    f.add("A", "idle", "other").focused = true;
+    f.env.spaces = () => [{ id: "s1", active: true, tabs: [{ id: "t", active: true, panes: split ? 2 : 1 }] }];
+    f.panes.push({ pane: "p-A", tab: "t", terminal: "A", status: "idle" });
+    if (split) f.panes.push({ pane: "shell", tab: "t", terminal: "S" });
+    f.render(); f.mod.settleKey(f.cx); await f.drain();
+    assert.deepEqual(f.calls.map(([cmd, args]) => [cmd, args.pane ?? args.space]), [split ? ["pane.focus", "shell"] : ["tab.new", "s1"]]);
+  }
+});
+
 test("wake brings the snoozed agent in view back", async () => {
   const f = fixture(), a = f.add("A"); a.focused = true; f.terms[0].labels.snoozed = "99999:900"; f.mod.napOpen = true;
   f.render(); f.mod.wakeKey(f.cx); await f.land();

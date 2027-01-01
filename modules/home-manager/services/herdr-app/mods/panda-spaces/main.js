@@ -120,7 +120,7 @@ export default class Spaces extends View {
     this.at = {}; // space -> its where() at the last look
     this.watching = new Set(); // local repos' git folders
     this.gone = {}; // where() -> { main, worktree } for a space whose folder was removed (main: its repo's main checkout)
-    this.opening = {}; // space -> when a click asked for its new shell tab
+    this.opening = {}; // space -> pending shell request from a click
     // Spaces made while this runs wait (at most a moment) for their git, so a
     // worktree appears under its repo instead of jumping there.
     this.shown = new Set(spaces().map((s) => s.id));
@@ -148,6 +148,7 @@ export default class Spaces extends View {
   // there: only when its answer could have changed (see `due`).
   checkNew(cx, sp = spaces(), ps = panes()) {
     const now = Date.now();
+    this.moveOpenedShells(sp, ps, now);
     for (const s of sp) {
       if (this.shown.has(s.id) || this.born[s.id]) continue;
       this.born[s.id] = now;
@@ -376,6 +377,24 @@ export default class Spaces extends View {
     });
   }
 
+  moveFirst(s, tab) {
+    if (s.tabs[0].id !== tab) run("tab.move", { id: tab, index: 1 });
+  }
+
+  // tab.new returns no id. Watch only for a new terminal tab in the requested space, once, without refocusing it.
+  moveOpenedShells(sp, ps, now) {
+    for (const [id, request] of Object.entries(this.opening)) {
+      const s = sp.find((x) => x.id === id);
+      if (!s || now >= request.until) { delete this.opening[id]; continue; }
+      if (!request.before) continue;
+      const tabs = s.tabs.filter((tab) => !request.before.has(tab.id));
+      const t = firstTerminal({ tabs }, ps);
+      if (!t) continue;
+      delete this.opening[id];
+      this.moveFirst(s, t.tab);
+    }
+  }
+
   // A click goes to the space's first terminal (not an agent). Without one it opens a shell tab there, in a folder
   // that still exists; clicks before that tab lists open no second one.
   go(w, cx) {
@@ -384,15 +403,30 @@ export default class Spaces extends View {
     if (!s) return;
     const ps = panes();
     const t = firstTerminal(s, ps);
-    if (t) { run("pane.focus", { pane: t.pane }); return; }
-    if (Date.now() - (this.opening[w.id] ?? 0) < 3000) return;
-    this.opening[w.id] = Date.now();
+    if (t) {
+      delete this.opening[w.id];
+      this.moveFirst(s, t.tab);
+      run("pane.focus", { pane: t.pane });
+      return;
+    }
+    if (this.opening[w.id]?.until > Date.now()) return;
+    const request = { until: Infinity };
+    this.opening[w.id] = request;
+    const selected = s.tabs.find((tab) => tab.active)?.id;
+    const pane = ps.find((p) => p.tab === selected && p.focused)?.pane;
     const on = s.machine ?? null;
     const folders = [place(s, ps), this.gone[where(s, ps)]?.main, s.folder];
     cx.spawn(async () => {
       // ponytail: on another machine with none of them left, tab.new falls back to the focused terminal's folder.
       const folder = (await firstFolder(folders, on)) ?? (on ? null : home());
-      run("tab.new", { space: w.id, focus: true, ...(folder ? { folder } : {}) });
+      if (this.opening[w.id] !== request) return;
+      const current = spaces().find((x) => x.id === w.id);
+      if (!current) { delete this.opening[w.id]; return; }
+      const target = focused();
+      const focus = target?.space === w.id && target.tab === selected && (!pane || target.pane === pane);
+      request.before = new Set(current.tabs.map((tab) => tab.id));
+      request.until = Date.now() + 3000;
+      run("tab.new", { space: w.id, focus, ...(folder ? { folder } : {}) });
     });
   }
 
