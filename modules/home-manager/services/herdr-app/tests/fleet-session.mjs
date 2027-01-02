@@ -12,7 +12,7 @@ const epic = { id: "e1", title: "orch: tidy-keys", issue_type: "epic", status: "
 // a ends merged after two rounds of review; b waits on a and is being worked on; c waits on both.
 const a = bead("a", { status: "closed", started_at: at(1), closed_at: at(60), assignee: "w-a" }), b = bead("b", { status: "in_progress", started_at: at(61), assignee: "w-b" }), c = bead("c");
 const r1 = bead("r1", { title: "Review a round 1", assignee: "r-a", status: "closed", created_at: at(20), closed_at: at(30), parent: null, metadata: { review_task: "a" } });
-const r2 = bead("r2", { title: "Review a round 2", assignee: "r-a", status: "closed", created_at: at(40), closed_at: at(50), parent: null, metadata: { review_task: "a" } });
+const r2 = bead("r2", { title: "Review a round 2", assignee: "r-a", status: "closed", created_at: at(40), closed_at: at(50), parent: "a" });
 const session = {
   epic, mode: null, beads: [a, b, c], reviews: { a: [r1, r2] },
   deps: { b: [{ id: "a", type: "blocks", status: "closed" }], c: [{ id: "a", type: "blocks", status: "closed" }, { id: "b", type: "blocks", status: "in_progress" }] },
@@ -45,11 +45,11 @@ assert.deepEqual([ended.done, ended.counted, ended.progress], [1, 1, "all done �
 assert.equal(listSessions({ rows: [epic, a], now: m(310) })[0].state.text, "Closed");
 const legacy = listSessions({ rows: [epic, a, ...Array.from({ length: 10 }, (_, i) => bead(`closed-${i}`, { status: "closed" }))], acts })[0];
 assert.deepEqual([legacy.counted, legacy.progress], [1, "all done · 10 closed"]);
-const batch = bead("batch", { status: "closed", metadata: { batch: "true" } });
 const canceled = { ending: "canceled" };
-const grouped = (metadata) => listSessions({ rows: [epic, batch, { ...a, parent: batch.id, metadata }, { ...old, parent: batch.id, metadata: canceled }], acts })[0];
-assert.equal(grouped({}).progress, "all done · 1 canceled");
-assert.equal(grouped(canceled).progress, "2 canceled");
+const siblings = (metadata) => listSessions({ rows: [epic, { ...a, metadata }, { ...old, metadata: canceled }], acts })[0];
+const mixed = siblings({}), allCanceled = siblings(canceled);
+assert.deepEqual([mixed.state.text, mixed.progress], ["Done", "all done · 1 canceled"]);
+assert.deepEqual([allCanceled.state.text, allCanceled.progress], ["Closed", "2 canceled"]);
 const past = openSession({ session: { ...session, beads: [a, b, c, old] }, terms, live: true, now: m(310) });
 assert.equal(past.at(m(61)).sum.progress, "1/4 done");
 assert.equal(past.at(m(66)).sum.progress, "1/3 done · 1 replaced");

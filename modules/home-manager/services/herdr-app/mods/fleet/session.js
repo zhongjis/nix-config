@@ -18,7 +18,7 @@
 //   mapLayout, laneLayout, part, treeLayout   where things go, in px
 
 import { held } from "./events.js";
-import { buildTasks, eventsFor, isBatch, knownEvents, lifecycle, summary, taskKey } from "./tasks.js";
+import { buildTasks, eventsFor, knownEvents, lifecycle, summary, taskKey } from "./tasks.js";
 import { hostOf } from "./tree.js";
 import { agentWord, eventWord, reportWord, took, ago } from "./words.js";
 
@@ -173,7 +173,7 @@ export function openSession({ session, terms = [], listed = new Map(), hibernate
         comments[b.id] = upto(b.id, S.comments[b.id], t);
         reviews[b.id] = (S.reviews[b.id] ?? []).filter((r) => ms(r.created_at) <= t).map((r) => { comments[r.id] = upto(r.id, S.comments[r.id], t); return { ...r, status: r.closed_at && ms(r.closed_at) <= t ? "closed" : "in_progress" }; });
         const own = acts[b.id], seen = before(own, t, (e) => e.at), newest = (...n) => { for (let i = seen - 1; i >= 0; i--) if (n.includes(own[i].name)) return own[i]; return null; }, last = (...n) => newest(...n)?.at ?? 0;
-        const md = { ending: b.metadata.ending, batch: b.metadata.batch }, hold = newest("blocked");
+        const md = { ending: b.metadata.ending }, hold = newest("blocked");
         if (hold && hold.at > last("decided", "re-instructed", "settled")) md.blocked_reason = hold.f.reason ?? "blocked";
         return { ...b, status: b.closed_at && ms(b.closed_at) <= t ? "closed" : last("dispatched") ? "in_progress" : "open", metadata: { ...(b.metadata.key ? { key: b.metadata.key } : {}), ...md } };
       });
@@ -283,8 +283,7 @@ export function listSessions({ rows, acts = {}, terms = [], listed = new Map(), 
   const byName = new Map(rows.filter((b) => b.assignee && harnessOf(acts[b.id]?.harness)).map((b) => [b.assignee, harnessOf(acts[b.id].harness)]));
   // A closed epic without beads was a one-off (a review, a dropped plan): nothing to see in it.
   return rows.filter((e) => e.issue_type === "epic" && e.metadata.session && (e.status !== "closed" || (kids.get(e.id) ?? []).some((b) => !isReview(b)))).map((e) => {
-    const direct = (kids.get(e.id) ?? []).filter((b) => !isReview(b));
-    const list = [...direct, ...direct.filter(isBatch).flatMap((b) => kids.get(b.id) ?? []).filter((b) => !isReview(b))];
+    const list = (kids.get(e.id) ?? []).filter((b) => !isReview(b));
     const orch = e.metadata.session, live = e.status !== "closed" && alive.has(hostOf(terms, orch));
     const beads = list.map((b) => {
       const text = acts[b.id]?.lastTaskEvent, life = lifecycle(b, text ? eventsFor([{ text }]) : []);

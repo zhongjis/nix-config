@@ -20,7 +20,7 @@
 //                                  ready event, else metadata pr_url), 4 ready (a ready event newer than the latest
 //                                  instruction and report), 5 merged (merged_sha or a current merge event), 6 settled
 //                                  (closed in Beads).
-//                                round: number; report: current report kind or null; pr, head: string | null; ready, merged, settled, batch: boolean;
+//                                round: number; report: current report kind or null; pr, head: string | null; ready, merged, settled: boolean;
 //                                result: succeeded, canceled, replaced, handed-off, abandoned or closed | null;
 //                                hold: metadata blocked_reason (or "blocked" for a blocked bead) | null;
 //                                holdQuestion: what the newest `blocked reason=needs-user` event by the
@@ -31,7 +31,7 @@
 //                                { id, key, title, reason, url, status, life, worker, reviewers, waitsOn, blocks, slotWait,
 //                                  turn, events, since }
 //                                  epic       the epic bead (skipped if it is among `beads`)
-//                                  beads      Bead[] the epic's tasks
+//                                  beads      Bead[] the epic's direct tasks
 //                                  deps       { [beadId]: [{ id, type?, status? }] } what each bead depends on; only
 //                                             type "blocks" (or none) counts
 //                                  reviews    { [taskId]: Bead[] } review beads of a task
@@ -49,8 +49,8 @@
 //                                Worker = { name, address | null, status, term | null, hibernated | null }
 //                                  status: the agents() word, else the terminal's (error -> "blocked"), else
 //                                  "hibernated" / "ended" / "failed" (a finished terminal);
-//                                met: satisfies a blocks edge; waitsOn: [{ id, key, status }] unresolved prerequisites
-//                                  (for a closed batch, the children or replacement endpoints holding it);
+//                                met: closed and neither canceled nor replaced; waitsOn: [{ id, key, status }]
+//                                  direct prerequisites that do not satisfy their blocks edge;
 //                                blocks: [{ id, key }] tasks that wait on this one; slotWait: boolean;
 //                                turn: turnOf(task).
 //   eventsFor(comments)          eventsOf(comments), parsed once per list object; knownEvents(comments, events) stores the
@@ -61,8 +61,8 @@
 //                                | "queued" (not dispatched) | "orch" (newest report newer than the newest
 //                                dispatched or re-instructed) | "worker".
 //   summary(tasks)               { total, counted, done, ready, merged, inPr, you, waiting, working, text }:
-//                                batch targets count instead of the batch. Only successful settlements are done;
-//                                counted includes them and open tasks, total includes other endings too;
+//                                Only successful settlements are done; counted includes them and open tasks,
+//                                total includes other endings too;
 //                                ready = a PR ready (ready event newer than instructions and reports) and not merged; merged = tasks
 //                                merged, inPr = PR open and not merged, you/waiting = tasks whose turn is that, working = a live worker or reviewer working.
 //                                text, what needs you first, then what moves, then progress: "your turn on ABC-12"
@@ -103,7 +103,6 @@ const lastIndex = (events, test) => {
 };
 const named = (...names) => (e) => names.includes(e.name);
 
-export const isBatch = (bead) => String(bead.metadata?.batch) === "true";
 const neutralEnding = (ending) => ending === "canceled" || ending === "replaced";
 
 export function lifecycle(bead, events, reviews = []) {
@@ -148,7 +147,6 @@ export function lifecycle(bead, events, reviews = []) {
     ready,
     merged,
     settled,
-    batch: isBatch(bead),
     result,
     hold: md.blocked_reason || (bead?.status === "blocked" ? "blocked" : null),
     holdQuestion: asked ? questionOf(asked) || null : null,
@@ -200,21 +198,7 @@ export function buildTasks({ epic, beads, deps = {}, reviews = {}, comments = {}
   const byId = new Map(taskBeads.map((b) => [b.id, b]));
   const keyOf = (id) => (byId.has(id) ? taskKey(byId.get(id)) : id);
   const prereqs = (id) => (deps[id] ?? []).filter((d) => !d.type || d.type === "blocks");
-  // A direct cancellation or replacement breaks its edge. A batch keeps the edge and follows replacements instead.
-  const holds = new Map();
-  for (const b of taskBeads) {
-    if (b.status !== "closed" || neutralEnding(b.metadata?.ending)) holds.set(b.id, [b.id]);
-    else if (isBatch(b)) {
-      const pending = new Set(taskBeads.filter((c) => c.parent === b.id).map((c) => c.id)), blocked = [];
-      // Set iteration visits newly added links once, even for shared endpoints or cycles.
-      for (const id of pending) {
-        const child = byId.get(id);
-        if (child?.status !== "closed" || child.metadata?.ending === "canceled") blocked.push(id);
-        else if (child.metadata?.ending === "replaced") for (const next of child.supersedes ?? []) pending.add(next);
-      }
-      if (blocked.length) holds.set(b.id, blocked);
-    }
-  }
+  const meetsEdge = (b) => b.status === "closed" && !neutralEnding(b.metadata?.ending);
   const tasks = taskBeads.map((bead) => {
     const events = eventsFor(comments[bead.id]);
     const time = (b) => Date.parse(b.created_at ?? "") || 0;
@@ -236,8 +220,8 @@ export function buildTasks({ epic, beads, deps = {}, reviews = {}, comments = {}
     });
     const waiting = new Map();
     for (const dep of prereqs(bead.id)) {
-      if (!byId.has(dep.id) && dep.status !== "closed") waiting.set(dep.id, dep.status);
-      for (const id of holds.get(dep.id) ?? []) waiting.set(id, byId.get(id)?.status);
+      const prerequisite = byId.get(dep.id) ?? dep;
+      if (!meetsEdge(prerequisite)) waiting.set(dep.id, prerequisite.status);
     }
     const waitsOn = [...waiting].map(([id, status]) => ({ id, key: keyOf(id), status }));
     const lastDispatch = lastIndex(events, named("dispatched", "handed-off", "adopted"));
@@ -254,7 +238,7 @@ export function buildTasks({ epic, beads, deps = {}, reviews = {}, comments = {}
       life,
       worker,
       reviewers,
-      met: !holds.has(bead.id),
+      met: meetsEdge(bead),
       waitsOn,
       blocks: [],
       slotWait,
@@ -293,9 +277,7 @@ export function turnOf(task) {
   return life.report || life.ready || ["failed", "ended", "hibernated"].includes(worker?.status) ? "orch" : "worker";
 }
 
-export function summary(rows) {
-  // A batch groups its targets; it isn't another unit of work.
-  const tasks = rows.filter((t) => !t.life.batch);
+export function summary(tasks) {
   const count = (test) => tasks.filter(test).length;
   const total = tasks.length;
   const settled = (t, ...results) => t.life.settled && results.includes(t.life.result);

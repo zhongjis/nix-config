@@ -5,6 +5,8 @@
 // Run: node modules/home-manager/services/herdr-app/tests/agents-bd.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { openSession } from "../mods/fleet/session.js";
 import { buildTasks, eventsFor, summary } from "../mods/shared/tasks.js";
 
 // bd.js imports exec and hc from "herdr": load it with those taken from globalThis, its own imports made absolute.
@@ -84,11 +86,17 @@ function bd(argv) {
       return lines.filter((c, i) => !lines.slice(i + 1).some((d) => kind(d) === kind(c)));
     });
   }
-  // The review beads of the asked epics' tasks.
+  // Execute the review query against just the fixture rows, not a live Beads database.
   if (cmd === "sql" && rest[1].includes("review_task")) {
     if (db.noShort) return undefined;
-    const tasks = Object.entries(db.tasks).filter(([epic]) => rest[1].includes(`'${epic}'`)).flatMap(([, list]) => list.map((b) => b.id));
-    return all().filter((b) => tasks.includes(b.metadata?.review_task));
+    using sql = new DatabaseSync(":memory:");
+    // SQLite already returns string values unquoted from JSON_EXTRACT.
+    sql.function("JSON_UNQUOTE", (value) => value);
+    sql.exec("CREATE TABLE issues (id, title, status, assignee, metadata, created_at); CREATE TABLE dependencies (issue_id, depends_on_issue_id, type)");
+    const issue = sql.prepare("INSERT INTO issues VALUES (?, ?, ?, ?, ?, ?)"), edge = sql.prepare("INSERT INTO dependencies VALUES (?, ?, 'parent-child')");
+    for (const b of all()) issue.run(b.id, b.title ?? null, b.status, b.assignee ?? null, typeof b.metadata === "string" ? b.metadata : JSON.stringify(b.metadata), b.created_at ?? null);
+    for (const [parent, kids] of Object.entries(db.tasks)) for (const b of kids) edge.run(b.id, parent);
+    return sql.prepare(rest[1]).all();
   }
   if (cmd === "sql") return db.sql;
   if (cmd === "show") {
@@ -139,25 +147,58 @@ db.deps.b1 = [{ id: "b2", dependency_type: "blocks", status: "in_progress" }];
   db.noShort = false;
 }
 
-// A batch has no settlement of its own. Both reads count its targets instead.
-{
-  const original = db;
-  db = fakeDb();
-  const [batch] = db.tasks["e-new"];
-  batch.metadata = { batch: true };
-  db.tasks["e-new"] = [batch];
-  db.tasks.b1 = ["a", "b"].map((id) => ({ id, parent: "b1", status: "closed", metadata: {} }));
-  for (const child of db.tasks.b1) db.comments[child.id] = [comment(child.id, "event=settled result=succeeded", 103)];
-  const rail = async () => buildTasks((await loadSummaries(["O"], "/beads")).get("O").session);
-  const done = await rail();
-  assert.deepEqual([summary(done).done, summary(done).progress], [2, "all done"]);
-  db.tasks.b1[0].metadata.ending = "canceled";
-  assert.equal(summary(await rail()).progress, "all done · 1 canceled");
-  db.tasks.b1[1].metadata.ending = "canceled";
-  const canceled = buildTasks(await loadEpic(session.epic, "/beads", all()));
-  assert.equal(summary(canceled).progress, "2 canceled");
-  db = original;
+function siblingDb() {
+  const db = fakeDb();
+  db.tasks["e-new"] = [
+    { id: "a", parent: "e-new", status: "closed", closed_at: at(103), metadata: {} },
+    { id: "b", parent: "e-new", status: "open", metadata: {} },
+  ];
+  db.comments.a = [comment("settled-a", "event=settled result=succeeded", 103)];
+  db.tasks.a = [{ id: "historical", title: "Review a", status: "closed", parent: "a", metadata: {} }];
+  db.tasks.b = [
+    { id: "modern", title: "Review b", status: "open", parent: "b", metadata: { review_task: "previous-id" } },
+    { id: "note", title: "Planning note", status: "open", parent: "b", metadata: {} },
+  ];
+  db.tasks["e-old"].push({ id: "other", title: "Review note", status: "open", metadata: { review_task: "note" } });
+  return db;
 }
+
+const original = db;
+{
+  db = siblingDb();
+  calls.length = 0;
+  await loadSummaries(["O"], "/beads");
+  assert.deepEqual(calls.filter((c) => c.includes("--parent")).map((c) => c[2]), ["e-new"]);
+  const reviewQuery = calls.find((c) => c[0] === "sql" && c[2].includes("review_task"));
+  assert.deepEqual(bd(reviewQuery).map((r) => r.id), ["modern"], "reviews of grandchildren aren't candidates");
+}
+
+// The rail, panel and full replay count the same sibling tasks. Neither kind of review is a task.
+{
+  db = siblingDb();
+  const rail = (await loadSummaries(["O"], "/beads")).get("O").session;
+  const panel = (await loadSession("O", "/beads")).session;
+  const whole = await loadEpic(session.epic, "/beads", (await loadFleet("/beads")).rows);
+  const replay = openSession({ session: whole, live: true, now: Date.parse(at(200)) });
+  const totals = (rows) => { const { total, counted, done, progress } = summary(rows); return [total, counted, done, progress]; };
+  for (const rows of [buildTasks(rail), buildTasks(panel), replay.at(replay.T1).tasks]) {
+    assert.deepEqual(rows.map((r) => r.id), ["a", "b"]);
+    assert.deepEqual(totals(rows), [2, 2, 1, "1/2 done"]);
+  }
+  assert.deepEqual(whole.reviews.a.map((r) => r.id), ["historical"]);
+}
+
+for (const noShort of [false, true]) {
+  db = siblingDb();
+  db.noShort = noShort;
+  const rail = (await loadSummaries(["O"], "/beads")).get("O").session;
+  const panel = (await loadSession("O", "/beads")).session;
+  for (const s of [rail, panel]) {
+    assert.deepEqual(Object.keys(s.reviews), ["b"]);
+    assert.deepEqual(s.reviews.b.map((r) => r.id), ["modern"]);
+  }
+}
+db = original;
 
 // A replacement link names the new task without becoming a prerequisite.
 {
@@ -193,10 +234,10 @@ db = fakeDb();
 const fleet = await loadFleet("/beads");
 assert.equal(fleet.rows.length, all().length);
 assert.deepEqual(fleet.acts, { b1: { last: Date.parse(at(101)), harness: "pi", lastTaskEvent: "event=settled result=succeeded" }, b2: { last: Date.parse(at(110)), harness: null, lastTaskEvent: null } });
-db.tasks.b3[0].metadata.review_task = "b1";
-const rv = fleet.rows.map((r) => (r.id === "rv1" ? { ...r, metadata: { review_task: "b1" } } : r));
-assert.deepEqual((await loadEpic(session.epic, "/beads", rv)).reviews.b1.map((r) => r.id), ["rv1"]);
-assert.deepEqual((await loadEpic(session.epic, "/beads")).reviews, {}, "the panel leaves a closed task's reviews out");
+db.tasks.b1 = [{ id: "rv0", title: "Review b1", status: "closed", parent: "b1", metadata: { review_task: "b1" } }];
+const { rows: rv } = await loadFleet("/beads");
+assert.deepEqual((await loadEpic(session.epic, "/beads", rv)).reviews.b1.map((r) => r.id), ["rv0"]);
+assert.equal((await loadEpic(session.epic, "/beads")).reviews.b1, undefined, "the panel leaves a closed task's reviews out");
 // Read again, a bead whose text didn't change keeps its object; the answer is the same as a read from nothing.
 const flat = answer;
 answer = (argv) => ({ code: 0, stdout: JSON.stringify(bd(argv), null, 2), stderr: "" });

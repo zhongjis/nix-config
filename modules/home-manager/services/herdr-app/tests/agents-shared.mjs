@@ -165,21 +165,20 @@ assert.deepEqual([readyLife.stop, readyLife.ready, readyLife.head], [4, true, "b
 assert.equal(life({}, [c("event=ready head=b", 1), c("event=report kind=pushed head=c", 2, "w-a")]).ready, false);
 assert.equal(life({ metadata: { merged_sha: "0".repeat(40) } }, []).stop, 5);
 assert.equal(life({}, [c("event=merged merged_sha=" + "1".repeat(40), 1)]).merged, true);
-for (const ending of ["canceled", "replaced"]) {
-  const [next] = buildTasks({ beads: [{ id: "next" }, { id: "old", status: "closed", metadata: { ending } }], deps: { next: [{ id: "old", status: "closed" }] } });
-  assert.equal(turnWord(next), "Waits on old");
-}
-// A closed batch waits on the endpoint of a replacement chain, not on the batch or its old targets.
+// Each direct prerequisite holds independently. A known row wins over the edge's status.
 {
-  const replaced = (id, next) => ({ id, status: "closed", metadata: { ending: "replaced" }, supersedes: [next] });
-  const wait = (status, ending) => {
-    const [next, batch] = buildTasks({ beads: [
-      { id: "next" }, { id: "batch", status: "closed", metadata: { batch: "true" } },
-      { ...replaced("old", "middle"), parent: "batch" }, replaced("middle", "last"), { id: "last", status, metadata: { ending } },
-    ], deps: { next: [{ id: "batch", status: "closed" }] } });
-    return [turnWord(next), batch.met];
-  };
-  assert.deepEqual([wait("open"), wait("closed", "canceled"), wait("closed")], [["Waits on last", false], ["Waits on last", false], ["Queued", true]]);
+  const wait = (status, ending, external = "open") => buildTasks({
+    beads: [{ id: "next" }, { id: "first", status, metadata: { ending }, supersedes: ending === "replaced" ? ["replacement"] : [] }, { id: "replacement", status: "closed" }],
+    deps: { next: [{ id: "first", status: "closed" }, { id: "external", type: "blocks", status: external }] },
+  });
+  for (const [status, ending] of [["open", undefined], ["closed", "canceled"], ["closed", "replaced"]]) {
+    const [next, first] = wait(status, ending);
+    assert.deepEqual(next.waitsOn, [{ id: "first", key: "first", status }, { id: "external", key: "external", status: "open" }]);
+    assert.deepEqual([next.turn, first.met, first.blocks], ["waiting", false, [{ id: "next", key: "next" }]]);
+  }
+  const [stillWaiting, first] = wait("closed");
+  assert.deepEqual([turnWord(stillWaiting), first.met], ["Waits on external", true]);
+  assert.equal(turnWord(wait("closed", undefined, "closed")[0]), "Queued");
 }
 for (const result of ["failed", "blocked", "uncertain"]) {
   const old = life({ status: "closed" }, [c(`event=settled result=${result}`, 2)]);

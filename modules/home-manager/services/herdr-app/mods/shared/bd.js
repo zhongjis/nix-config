@@ -41,7 +41,7 @@
 //   Comment  { id, text, created_at, author }
 //   Session  { epic: Bead, mode: { flags, max, at } | null, beads: Bead[], deps, reviews, comments, short: Set<id> }
 //     mode:     the epic's newest `event=mode` (flags: string | null, max: number | null, at: ms | null)
-//     beads:    the epic's tasks; deps: { [id]: [{ id, type, status }] }; reviews: { [taskId]: Bead[] } review beads
+//     beads:    the epic's direct tasks; deps: { [id]: [{ id, type, status }] }; reviews: { [taskId]: Bead[] } review beads
 //               (metadata review_task names the task; older ones are its children); comments: { [beadId]: Comment[] }
 //               of the epic, the tasks and the review beads.
 //     short:    closed tasks whose comments are only the ones their row and the summary are built from, each cut to its
@@ -55,7 +55,7 @@
 
 import { exec, hc } from "herdr";
 import { eventsOf, questionOf } from "./events.js";
-import { eventsFor, isBatch } from "./tasks.js";
+import { eventsFor } from "./tasks.js";
 
 export class BeadsError extends Error {}
 
@@ -195,7 +195,7 @@ async function reviewBeads(dir, epics) {
   if (epics.length && epics.every((id) => SAFE_ID.test(id))) {
     const under = (ids) => `SELECT issue_id FROM dependencies WHERE type = 'parent-child' AND depends_on_issue_id IN (${ids})`;
     const direct = under(inList(epics));
-    const tasks = `SELECT id FROM issues WHERE status <> 'closed' AND (id IN (${direct}) OR id IN (${under(direct)}))`, parent = "SELECT MIN(depends_on_issue_id) FROM dependencies d WHERE d.issue_id = i.id AND d.type = 'parent-child'";
+    const tasks = `SELECT id FROM issues WHERE status <> 'closed' AND id IN (${direct})`, parent = "SELECT MIN(depends_on_issue_id) FROM dependencies d WHERE d.issue_id = i.id AND d.type = 'parent-child'";
     try {
       return (await bdJson(dir, ["sql", "--readonly", `SELECT id, title, status, assignee, metadata, created_at, (${parent}) AS parent FROM issues i WHERE JSON_EXTRACT(metadata, '$.review_task') IS NOT NULL AND (JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.review_task')) IN (${tasks}) OR id IN (${under(tasks)})) ORDER BY created_at, id`])).map(toBead);
     } catch (e) { if (!(e instanceof BeadsError) && !(e instanceof SyntaxError)) throw e; }
@@ -260,13 +260,6 @@ async function parseAhead(lists, again) {
 async function readEpic(epic, dir, reviewRows, whole, again, full = []) {
   const [kids, rows] = await Promise.all([childRows(dir, epic.id), reviewRows]);
   const beads = kids.map(toBead);
-  const targets = await Promise.all(beads.filter(isBatch).map((b) => childRows(dir, b.id)));
-  for (const target of targets.flat()) {
-    const bead = toBead(target);
-    if (bead.metadata.review_task || isReview(bead)) continue;
-    kids.push(target);
-    beads.push(bead);
-  }
   const reviews = {}, tasks = new Set(beads.filter((b) => whole || b.status !== "closed").map((b) => b.id));
   for (const r of rows.filter(isReview)) {
     const task = [r.metadata.review_task, r.parent].find((id) => tasks.has(id));
