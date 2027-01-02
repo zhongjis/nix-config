@@ -51,6 +51,14 @@
     else "del(.env.ANTHROPIC_BASE_URL, .apiKeyHelper)";
   settingsFilter = ''.permissions.defaultMode = "bypassPermissions" | .attribution = false | ${proxyFilter}'';
 
+  beuiProServer =
+    if config.programs.mcp.servers ? beui-pro
+    then {
+      type = "stdio";
+      inherit (config.programs.mcp.servers.beui-pro) command args;
+    }
+    else null;
+
   direnvHooks = {
     SessionStart = direnvHookEntry // {matcher = "startup|resume|clear|fork";};
     CwdChanged = direnvHookEntry;
@@ -110,6 +118,23 @@ in {
         ' "$settings" > "$temporary"
         if ! ${lib.getExe pkgs.jq} -e -n --slurpfile a "$settings" --slurpfile b "$temporary" '$a == $b' > /dev/null; then
           cat "$temporary" > "$settings"
+        fi
+      ''}
+    '';
+
+    # Claude Code rewrites ~/.claude.json, so merge this one server into it.
+    # Leaving the personal profile removes it.
+    home.activation.claudeCodeBeuiPro = lib.hm.dag.entryAfter ["linkGeneration" "icmClaudeMcp"] ''
+      run ${pkgs.bash}/bin/bash -eu -c ${lib.escapeShellArg ''
+        config=${lib.escapeShellArg "${config.home.homeDirectory}/.claude.json"}
+        [[ -e "$config" ]] || echo "{}" > "$config"
+        temporary=$(mktemp)
+        trap 'rm -f "$temporary"' EXIT
+        ${lib.getExe pkgs.jq} --argjson server ${lib.escapeShellArg (builtins.toJSON beuiProServer)} '
+          if $server then .mcpServers["beui-pro"] = $server else del(.mcpServers["beui-pro"]?) end
+        ' "$config" > "$temporary"
+        if ! ${lib.getExe pkgs.jq} -e -n --slurpfile a "$config" --slurpfile b "$temporary" '$a == $b' > /dev/null; then
+          cat "$temporary" > "$config"
         fi
       ''}
     '';

@@ -343,6 +343,33 @@ in {
     expr = toString optInAll.xdg.configFile."opencode/plugins/icm.ts".source;
     expected = "${inputs.llm-agents.packages.${system}.icm.src}/plugins/opencode-icm.ts";
   };
+  testBeuiProIsPersonalOnly = let
+    hasCommand = cfg: builtins.any (package: lib.getName package == "with-beui-pro") cfg.home.packages;
+    registersClaude = cfg: lib.hasInfix "mcp.beui.dev/pro/mcp" cfg.home.activation.claudeCodeBeuiPro.data;
+    summary = cfg: {
+      server = cfg.programs.mcp.servers ? beui-pro;
+      secret = cfg.sops.secrets ? beui_pro_token;
+      command = hasCommand cfg;
+    };
+  in {
+    expr = {
+      personal = summary defaultPersonal // {claude = registersClaude defaultPersonal;};
+      work = summary defaultWork;
+    };
+    expected = {
+      personal = {
+        server = true;
+        secret = true;
+        command = true;
+        claude = true;
+      };
+      work = {
+        server = false;
+        secret = false;
+        command = false;
+      };
+    };
+  };
   testGrok = let
     enabled = cfg: hasPackage cfg inputs.llm-agents.packages.${system}.grok;
     servers = cfg: builtins.fromJSON (builtins.unsafeDiscardStringContext cfg.home.file.".grok/hm-mcp.json".text);
@@ -355,7 +382,7 @@ in {
     };
     expected = {
       installed = [false true false true false];
-      personal = ["context7" "icm" "linear"];
+      personal = ["beui-pro" "context7" "icm" "linear"];
       work = ["context7" "icm"];
       memory = true;
     };
