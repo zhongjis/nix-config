@@ -273,7 +273,7 @@ const session = () => ({
     { id: "b1", title: "Keys", status: "in_progress", assignee: "w-abc-12-keys", external_ref: "https://example.test/browse/ABC-12", metadata: { blocked_reason: "needs-user" } },
     { id: "b2", title: "Docs", status: "closed", external_ref: "https://example.test/browse/ABC-13", metadata: { merged_sha: "abc" } },
   ],
-  deps: {}, reviews: {}, comments: {},
+  deps: {}, reviews: {}, comments: { b2: [{ text: "event=settled result=succeeded" }] },
 });
 // Working agents sit on the Working shelf, folded by default: open it so their cards draw.
 const orchestrator = (f) => { f.mod.workOpen = true; const a = f.add("O", "working"); f.terms[0].labels["orch-context"] = "/s/status.sh"; return a; };
@@ -333,6 +333,20 @@ test("Working cards show branch, activity and completion in order", () => {
   }
 });
 
+test("one success and ten replacements on the sidebar", async () => {
+  const f = fixture(); orchestrator(f);
+  const s = session();
+  s.beads = s.beads.slice(1);
+  for (let i = 0; i < 10; i++) {
+    const id = `old${i}`;
+    s.beads.push({ id, status: "closed", metadata: { ending: "replaced" } });
+    if (i < 4) s.comments[id] = [{ text: "event=settled result=failed" }];
+  }
+  f.sessions = new Map([["O", { session: s, extra: 0 }]]);
+  f.render(); f.mod.summarize(f.cx); await f.drain(); f.render();
+  assert.deepEqual(texts(find(f.tree, "subs-O")), ["all done · 10 replaced"]);
+});
+
 test("summaries count closed, idle and hibernated tasks as the panel does", async () => {
   const f = fixture(); orchestrator(f);
   const s = {
@@ -359,7 +373,7 @@ test("summaries count closed, idle and hibernated tasks as the panel does", asyn
   f.sessions = new Map([["O", { session: s, extra: 0 }]]);
   f.render(); f.mod.summarize(f.cx); await f.drain();
   const got = f.shared["orch.summary"].O;
-  assert.deepEqual([got.total, got.working, got.you, got.inPr, got.done, got.text], [3, 0, 0, 1, 1, "1/3 done"]);
+  assert.deepEqual([got.total, got.working, got.you, got.inPr, got.done, got.text], [3, 0, 0, 1, 0, "0/3 done"]);
 });
 
 test("a Codex worker never hibernates, even labelled hibernate=ok", () => {

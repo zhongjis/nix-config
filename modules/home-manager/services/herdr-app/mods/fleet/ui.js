@@ -33,14 +33,11 @@ export const agentColor = (t, state) => ({
   failed: t.ansi1 ?? t.blocked, ended: t.muted, hibernated: t.muted,
 }[state] ?? t.unknown);
 
-const RESULT_COLOR = (t, result) => ({
-  succeeded: t.done, failed: t.ansi1 ?? t.blocked, abandoned: t.muted, blocked: t.blocked, uncertain: t.working, closed: t.muted,
-}[result] ?? t.done);
-
 // Whose turn it is, as a color: the worker's, the orchestrator's, yours; waiting reads quiet; done by its result.
 export const turnColor = (t, task) => ({
   worker: t.working, reviewer: t.working, orch: t.accent, you: t.blocked, waiting: t.muted, slot: t.muted, queued: t.muted,
-}[task.turn] ?? RESULT_COLOR(t, task.life?.result));
+  done: task.life?.result === "succeeded" ? t.done : t.muted,
+}[task.turn] ?? t.muted);
 
 // A state as a mark that reads without its color.
 export function glyph(state, color, size = 12) {

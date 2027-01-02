@@ -1560,7 +1560,7 @@ export default class Focus extends View {
       const chip = wait && sum.text ? sum.text : stuck ? `${stuck} worker${stuck > 1 ? "s" : ""} stuck` : sum?.text ? sum.text
         : going ? `${going} worker${going > 1 ? "s" : ""} working` : "View finished workers";
       const alarm = wait || stuck > 0;
-      // summary() ends with the completion count or "all done". Give it the same right edge on every card.
+      // Keep progress and other endings together, muted even when the activity is an alarm.
       const progress = chip === sum?.text ? sum.progress : "";
       const activity = progress ? sum.activity : chip;
       const workers = `${live} worker${live === 1 ? "" : "s"}`;
@@ -1615,7 +1615,7 @@ export default class Focus extends View {
               .when(alarm, (el) => el.text_color(t.blocked)
                 .child(div().size(14).flex_none().rounded(4).bg(tint(t.blocked, 0.15, t.hover)).text_size(12).font_bold().flex().items_center().justify_center().child("!")))
               .when(Boolean(activity), (el) => el.child(div().min_w(0).truncate().child(activity)))
-              .when(Boolean(progress), (el) => el.child(div().min_w(compact ? 55 : 60).flex_none().text_right().text_color(t.muted).child(progress))))))
+              .when(Boolean(progress), (el) => el.child(div().min_w(0).truncate().text_right().text_color(t.muted).child(progress))))))
           .when(Boolean(tick), (el) => el.child(h_flex().id(`tick-${a.address}`).absolute().top(0).left(0).right(0).bottom(0).items_center().px(6).text_size(12)
             .text_color(t[tick.color] ?? t.accent).opacity(ticking ? 1 : 0).transition("opacity", { duration: FADE, easing: "ease-out" })
             .child(div().min_w(0).truncate().child(tick.text))))));

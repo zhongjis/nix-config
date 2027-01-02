@@ -62,7 +62,7 @@ function fakeDb() {
   };
   const deps = { b2: [{ id: "b1", dependency_type: "blocks", status: "closed" }, { id: "e-new", dependency_type: "parent-child" }] };
   return { epics, tasks, comments, deps, config: { "jira.url": "https://tracker.example" },
-    sql: [{ id: "b1", last: at(101), sent: "event=dispatched agent=w-one kind=pi terminal=W1" }, { id: "b2", last: at(110), sent: null }] };
+    sql: [{ id: "b1", last: at(101), sent: "event=dispatched agent=w-one kind=pi terminal=W1", last_task_event: "event=settled result=succeeded" }, { id: "b2", last: at(110), sent: null }] };
 }
 const all = () => [...db.epics, ...Object.values(db.tasks).flat()];
 function bd(argv) {
@@ -139,6 +139,19 @@ db.deps.b1 = [{ id: "b2", dependency_type: "blocks", status: "in_progress" }];
   db.noShort = false;
 }
 
+// A replacement link names the new task without becoming a prerequisite.
+{
+  const task = db.tasks["e-new"][0];
+  task.metadata.ending = "replaced";
+  task.close_reason = "Replaced by b2";
+  task.dependencies = [{ issue_id: "b1", depends_on_id: "b2", type: "supersedes" }];
+  const [row] = buildTasks((await loadSession("O", "/beads")).session);
+  assert.deepEqual([row.reason, row.waitsOn], ["Two", []]);
+  task.metadata.ending = "canceled";
+  task.close_reason = "Skip this change";
+  assert.equal(buildTasks((await loadSession("O", "/beads")).session)[0].reason, "Skip this change");
+}
+
 // Read again after one bead changed: only its comments are parsed, short tasks included.
 {
   const plain = answer;
@@ -159,7 +172,7 @@ db = fakeDb();
 // Fleet view's reads: every bead with its comments' last act and harness, then one epic whole (a closed task's reviews too).
 const fleet = await loadFleet("/beads");
 assert.equal(fleet.rows.length, all().length);
-assert.deepEqual(fleet.acts, { b1: { last: Date.parse(at(101)), harness: "pi" }, b2: { last: Date.parse(at(110)), harness: null } });
+assert.deepEqual(fleet.acts, { b1: { last: Date.parse(at(101)), harness: "pi", lastTaskEvent: "event=settled result=succeeded" }, b2: { last: Date.parse(at(110)), harness: null, lastTaskEvent: null } });
 db.tasks.b3[0].metadata.review_task = "b1";
 const rv = fleet.rows.map((r) => (r.id === "rv1" ? { ...r, metadata: { review_task: "b1" } } : r));
 assert.deepEqual((await loadEpic(session.epic, "/beads", rv)).reviews.b1.map((r) => r.id), ["rv1"]);

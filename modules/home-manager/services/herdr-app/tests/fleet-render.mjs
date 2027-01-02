@@ -463,6 +463,11 @@ const runNow = async () => { for (const [ms, fn] of timers.splice(0)) if (ms ===
 const reads = () => w.bd.filter((a) => a[0] === "show" && a[1] === "b9").length;
 fleet.closeDetail();
 put(); render(); await runNow();
+const canceled = shortSession();
+canceled.beads = [...session.beads, { ...closedTask, metadata: { ending: "canceled" }, close_reason: "Skip the migration" }];
+fleet.data.set("conv-demo", { session: canceled, extra: 0, error: null, at: now });
+const folded = texts(find(render(), "task-b9"));
+assert.ok(folded.some((line) => line.startsWith("Canceled")) && folded.includes("Skip the migration"));
 put(); w.bd.length = 0; fleet.open("b9", cx);
 tree = render();
 assert.ok(find(tree, "history-wait") && !find(tree, "tf-all"), "the timeline waits");

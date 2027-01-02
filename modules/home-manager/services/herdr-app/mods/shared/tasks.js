@@ -19,17 +19,16 @@
 //                                  (metadata review_round > 0 or a review bead), 3 PR (the newest pr= of a report or
 //                                  ready event, else metadata pr_url), 4 ready (a ready event newer than the latest
 //                                  instruction and report), 5 merged (merged_sha or a current merge event), 6 settled
-//                                  (a settled event no later dispatch or re-instruction superseded, or a closed bead
-//                                  without one: result "closed").
+//                                  (closed in Beads).
 //                                round: number; report: current report kind or null; pr, head: string | null; ready, merged, settled: boolean;
-//                                result: the settle result (succeeded, failed, ..., closed) | null;
+//                                result: succeeded, canceled, replaced, handed-off, abandoned or closed | null;
 //                                hold: metadata blocked_reason (or "blocked" for a blocked bead) | null;
 //                                holdQuestion: what the newest `blocked reason=needs-user` event by the
 //                                  orchestrator (an `o-` author) asks (events.js
 //                                  questionOf, whole) | null; holdQuestionId: that comment's id | null.
 //   buildTasks({ epic, beads, deps, reviews, comments, terms, listed, hibernated, now })
 //                                -> task rows, in `beads` order:
-//                                { id, key, title, url, status, life, worker, reviewers, waitsOn, blocks, slotWait,
+//                                { id, key, title, reason, url, status, life, worker, reviewers, waitsOn, blocks, slotWait,
 //                                  turn, events, since }
 //                                  epic       the epic bead (skipped if it is among `beads`)
 //                                  beads      Bead[] the epic's tasks
@@ -60,14 +59,14 @@
 //                                (waitsOn) | "slot" (slotWait)
 //                                | "queued" (not dispatched) | "orch" (newest report newer than the newest
 //                                dispatched or re-instructed) | "worker".
-//   summary(tasks)               { total, counted, done, failed, ready, merged, inPr, you, waiting, working, text }:
-//                                done = settled succeeded (or closed without a settle); failed = settled failed,
-//                                blocked or uncertain; abandoned tasks drop out of `counted` (total keeps them);
+//   summary(tasks)               { total, counted, done, ready, merged, inPr, you, waiting, working, text }:
+//                                only a successful settlement is done. Canceled, replaced, handed-off and abandoned
+//                                tasks drop out of `counted` (total keeps them);
 //                                ready = a PR ready (ready event newer than instructions and reports) and not merged; merged = tasks
 //                                merged, inPr = PR open and not merged, you/waiting = tasks whose turn is that, working = a live worker or reviewer working.
 //                                text, what needs you first, then what moves, then progress: "your turn on ABC-12"
-//                                (or "on N tasks"), "N failed", "N working", "N PR ready", "D/T done"; "all done" when
-//                                every counted task is done; "" with nothing counted.
+//                                (or "on N tasks"), "N working", "N PR ready", "D/T done"; "all done" when
+//                                every counted task is done, followed by the counts of other endings.
 
 import { eventsOf, questionOf } from "./events.js";
 
@@ -118,10 +117,15 @@ export function lifecycle(bead, events, reviews = []) {
   const ready = readyAt > Math.max(instruction, reportAt);
   const mergeAt = lastIndex(events, named("merged"));
   const merged = mergeAt >= 0 ? mergeAt > instruction : Boolean(md.merged_sha);
-  // A settle stands until new work supersedes it (a later dispatch or re-instruction: the task was reopened).
-  const settledAt = lastIndex(events, named("settled"));
-  const settledEvent = settledAt > assignment ? events[settledAt] : undefined;
-  const settled = Boolean(settledEvent) || bead?.status === "closed";
+  const settled = bead?.status === "closed";
+  let result = null;
+  if (settled) {
+    const last = events.findLast(named("settled", "handed-off", "adopted", "dispatched", "re-instructed"));
+    const outcome = last?.name === "settled" ? last.fields.result : null;
+    if (md.ending === "canceled" || md.ending === "replaced") result = md.ending;
+    else if (last?.name === "handed-off") result = "handed-off";
+    else result = outcome === "succeeded" || outcome === "abandoned" ? outcome : "closed";
+  }
   let stop = 0;
   if (assignment >= 0 || reportAt >= 0) stop = 1;
   if (round > 0 || reviews.length > 0) stop = 2;
@@ -140,7 +144,7 @@ export function lifecycle(bead, events, reviews = []) {
     ready,
     merged,
     settled,
-    result: settledEvent?.fields.result ?? (settled ? "closed" : null),
+    result,
     hold: md.blocked_reason || (bead?.status === "blocked" ? "blocked" : null),
     holdQuestion: asked ? questionOf(asked) || null : null,
     holdQuestionId: asked?.id ?? null,
@@ -216,10 +220,12 @@ export function buildTasks({ epic, beads, deps = {}, reviews = {}, comments = {}
     const lastDispatch = lastIndex(events, named("dispatched", "handed-off", "adopted"));
     const slotWait = lastIndex(events, (e) => e.name === "queued" && e.fields.needs === "slot") > lastDispatch;
     const newest = events.at(-1);
+    const replacements = life.result === "replaced" ? (bead.supersedes ?? []).map((id) => byId.get(id)?.title || id) : [];
     const task = {
       id: bead.id,
       key: taskKey(bead),
       title: bead.title ?? "",
+      reason: life.result === "canceled" || life.result === "replaced" ? replacements.join(", ") || bead.close_reason : null,
       url: /^https?:\/\//.test(bead.external_ref ?? "") ? bead.external_ref : null,
       status: bead.status ?? "",
       life,
@@ -267,11 +273,11 @@ export function summary(tasks) {
   const count = (test) => tasks.filter(test).length;
   const total = tasks.length;
   const settled = (t, ...results) => t.life.settled && results.includes(t.life.result);
-  // Abandoned work is no longer part of the session's progress.
-  const counted = count((t) => !settled(t, "abandoned"));
-  // A merged PR counts once it settles. A closed bead without a settle event counts as done too.
-  const done = count((t) => settled(t, "succeeded", "closed"));
-  const failed = count((t) => settled(t, "failed", "blocked", "uncertain"));
+  const canceled = count((t) => settled(t, "canceled"));
+  const replaced = count((t) => settled(t, "replaced"));
+  const handed = count((t) => settled(t, "handed-off"));
+  const counted = total - canceled - replaced - handed - count((t) => settled(t, "abandoned"));
+  const done = count((t) => settled(t, "succeeded"));
   const ready = count((t) => t.life.ready && Boolean(t.life.pr) && !t.life.merged && !t.life.settled);
   const merged = count((t) => t.life.merged);
   const inPr = count((t) => t.life.pr && !t.life.merged && !t.life.settled);
@@ -281,11 +287,11 @@ export function summary(tasks) {
   const asking = tasks.filter((t) => t.turn === "you");
   const parts = [];
   if (you) parts.push(`your turn on ${you === 1 ? asking[0].key : `${you} tasks`}`);
-  if (failed) parts.push(`${failed} failed`);
   if (working) parts.push(`${working} working`);
   if (ready) parts.push(`${ready} ${ready === 1 ? "PR" : "PRs"} ready`);
   const activity = done === counted ? "" : parts.join(" · ");
-  const progress = !counted ? "" : done === counted ? "all done" : `${done}/${counted} done`;
+  const progress = [!counted ? "" : done === counted ? "all done" : `${done}/${counted} done`,
+    canceled && `${canceled} canceled`, replaced && `${replaced} replaced`, handed && `${handed} handed off`].filter(Boolean).join(" · ");
   const text = [activity, progress].filter(Boolean).join(" · ");
-  return { total, counted, done, failed, ready, merged, inPr, you, waiting, working, activity, progress, text };
+  return { total, counted, done, ready, merged, inPr, you, waiting, working, activity, progress, text };
 }

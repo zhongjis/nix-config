@@ -699,7 +699,7 @@ export default class Fleet extends View {
     return v_flex().id(`task-${task.id}`).relative().w_full().min_w(0).rounded(12).border_1()
       .bg(open || ring ? t.selected : tint(t.foreground, "0e")).border_color(open ? t.accent : t.border)
       .cursor_pointer().hover((s) => s.border_color(open ? t.accent : t.input))
-      .role("button").accessibility_label([task.key, turnWord(task), task.title, activity].filter(Boolean).join(", "))
+      .role("button").accessibility_label([task.key, turnWord(task), task.title, task.reason, activity].filter(Boolean).join(", "))
       .on_click((_e, cx) => { this.keys.focus(); this.open(task.id, cx); })
       .when(dashed, (el) => el.border_dashed())
       .when(Boolean(pulse), (el) => el.child(div().id(`flash-${task.id}`).absolute().inset_0().rounded(12).border_1()
@@ -708,19 +708,20 @@ export default class Fleet extends View {
       .when(ring, (el) => el.child(div().absolute().inset_0().rounded(12).border_2().border_color(t.accent)));
   }
 
-  // Settled: one line, its result in the result's color.
+  // A folded task keeps its ending and a preview of the reason. The detail shows the whole reason.
   foldedCard(ui, task, pulse, start) {
     const { t, now } = ui;
     const c = turnColor(t, task);
     const pr = prNumber(task.life.pr);
     const when = task.since ? ago(task.since, now) : "";
-    return this.shell(ui, task, { pulse, start }).px(10).min_h(32).py(4).flex_row().items_center().gap(8)
+    const row = h_flex().min_w(0).items_center().gap(8)
       .child(keyChip(t, task.key))
       .child(div().flex_1().min_w(0).truncate().text_size(META).text_color(t.muted).child(task.title))
       .child(div().flex_none().text_size(META).font_medium().text_color(c)
         .child([turnWord(task), pr ? `#${pr}` : "", when && when !== "just now" ? when : ""].filter(Boolean).join(" · ")))
-      .child(task.life.result && task.life.result !== "succeeded" && task.life.result !== "closed" ? glyph("failed", c)
-        : svg("mods/workspace-chrome/circle-check.svg").size(14).flex_none().text_color(c));
+      .child(task.life.result === "succeeded" ? svg("mods/workspace-chrome/circle-check.svg").size(14).flex_none().text_color(c) : glyph("closed", c));
+    return this.shell(ui, task, { pulse, start }).px(10).min_h(32).py(4).justify_center().child(row)
+      .when(Boolean(task.reason), (el) => el.child(div().truncate().text_size(META).text_color(t.muted).child(task.reason)));
   }
 
   // Queued, waiting on a task or on a slot: dashed, with what it waits on.
@@ -1017,7 +1018,8 @@ export default class Fleet extends View {
       .on_size_change((sz, cx) => { if (Math.abs(sz.height - this.fixedH) > 1) { this.fixedH = sz.height; cx.notify(); } })
       .child(v_flex().gap(8)
         .child(h_flex().gap(8).items_center().flex_wrap().child(keyChip(t, task.key)).child(turnChip(t, task, "chip-detail")))
-        .child(div().text_size(NAME).font_semibold().line_height("21px").child(task.title)))
+        .child(div().text_size(NAME).font_semibold().line_height("21px").child(task.title))
+        .when(Boolean(task.reason), (el) => el.child(div().text_size(BODY).text_color(t.muted).child(task.reason))))
       .when(route === "answer" || route === "orch-blocked" || route === "no-orch", (el) => el.child(this.yourTurn(ui, task, route)))
       .when(route === "worker-prompt", (el) => el.child(this.workerPrompt(ui, task)))
       .when(Boolean(activity), (el) => el.child(activityLine(t, activity)))

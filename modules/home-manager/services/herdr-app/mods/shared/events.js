@@ -35,7 +35,7 @@
 //                                totals: { worker, orch, you } ms; time held as "done" is not counted.
 
 export const KNOWN_KEYS = [
-  "agent", "terminal", "worktree", "kind", "result", "head", "pr", "target", "full", "release", "notes64", "request", "reason", "by", "q", "a", "detail",
+  "agent", "terminal", "worktree", "kind", "result", "unlanded", "head", "pr", "target", "full", "release", "notes64", "request", "reason", "by", "q", "a", "detail",
   "merged_sha", "flags", "max", "needs", "round", "bead", "last-reviewed", "stopped", "run", "bot_rounds",
   "after", "handoff", "tab", "session", "question", "reviewer", "model",
 ];

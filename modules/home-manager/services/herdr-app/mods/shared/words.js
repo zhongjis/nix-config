@@ -7,9 +7,7 @@
 //   TURN_WORDS                   { worker, orch, you, waiting, slot, queued } -> word ("waiting" is "Waits on").
 //   turnWord(task)               The turn chip text of a task row (tasks.js buildTasks): task.turn through
 //                                TURN_WORDS; "waiting" -> "Waits on ABC-12" (first of task.waitsOn); "done" -> the
-//                                settle result ("Succeeded", "Failed", "Abandoned", "Blocked", "Uncertain", or
-//                                "Closed" for a bead closed without a settle event),
-//                                with "Closed" as the fallback when there is no recognized outcome.
+//                                task ending, with "Closed" as the fallback when there is no recognized outcome.
 //   RESULT_WORDS                 settle result -> word.
 //   REPORT_WORDS / reportWord(kind)   report kinds (ready-local, pushed, pr-opened, blocked, done).
 //   EVENT_WORDS / eventWord(name)     every name event.sh accepts, plus "report"; unknown names are returned as given.
@@ -42,11 +40,11 @@ export const TURN_WORDS = {
 };
 
 export const RESULT_WORDS = {
-  succeeded: "Succeeded",
-  failed: "Failed",
+  succeeded: "Done",
+  canceled: "Canceled",
+  replaced: "Replaced",
+  "handed-off": "Handed off",
   abandoned: "Abandoned",
-  blocked: "Blocked",
-  uncertain: "Uncertain",
   closed: "Closed",
 };
 

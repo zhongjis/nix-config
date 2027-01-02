@@ -28,7 +28,7 @@ const terms = [{ address: "O", state: "live", status: "idle", labels: {} }, { ad
 
 // ----- the list
 const empty = { ...epic, id: "e2", title: "orch: gone", status: "closed", metadata: { session: "Q" } }, bare = { ...empty, id: "e3", title: "orch: dropped", status: "open", created_at: at(5) };
-const acts = { a: { last: m(60), harness: "pi" }, b: { last: m(300), harness: "codex" }, r1: { last: m(29), harness: "claude-code" }, r2: { last: m(49), harness: null } };
+const acts = { a: { last: m(60), harness: "pi", lastTaskEvent: "event=settled result=succeeded" }, b: { last: m(300), harness: "codex" }, r1: { last: m(29), harness: "claude-code" }, r2: { last: m(49), harness: null } };
 const rows = listSessions({ rows: [epic, a, b, c, r1, r2, empty, bare], acts, terms, now: m(310) });
 assert.deepEqual(rows.map((r) => r.id), ["e3", "e1"], "newest first; a closed epic without beads is left out");
 const [none, live] = rows;
@@ -38,6 +38,14 @@ assert.deepEqual(live.about.lines[0], { text: "Title b", state: "run" }, "what i
 assert.deepEqual(live.kinds.map((k) => [k.role, k.harness, k.n]), [["worker", "pi", 1], ["worker", "codex", 1], ["reviewer", "claude", 2]], "a reused reviewer keeps its harness");
 assert.equal(listSessions({ rows: [epic, a, b, c], acts, terms: [], now: m(310) })[0].state.text, "2 beads left open");
 assert.equal(listSessions({ rows: [epic, a, { ...b, metadata: { blocked_reason: "needs-user" } }], acts, terms, now: m(310) })[0].state.text, "Waiting for you");
+
+const old = bead("old", { status: "closed", closed_at: at(65), metadata: { ending: "replaced" } });
+const ended = listSessions({ rows: [epic, a, old], acts, now: m(310) })[0];
+assert.deepEqual([ended.done, ended.counted, ended.progress], [1, 1, "all done · 1 replaced"]);
+assert.equal(listSessions({ rows: [epic, a], now: m(310) })[0].state.text, "Closed");
+const past = openSession({ session: { ...session, beads: [a, b, c, old] }, terms, live: true, now: m(310) });
+assert.equal(past.at(m(61)).sum.progress, "1/4 done");
+assert.equal(past.at(m(66)).sum.progress, "1/3 done · 1 replaced");
 
 // One conversation can resume on a new terminal with an older epic still visible in replay.
 const owned = { ...epic, metadata: { session: "conv-demo" } };

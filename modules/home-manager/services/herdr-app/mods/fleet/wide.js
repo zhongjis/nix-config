@@ -19,7 +19,7 @@
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, TextView } from "gpui-base";
 import { settings, exec } from "herdr";
-import { META, BODY, ME, mono, tint, button } from "./ui.js";
+import { META, BODY, ME, mono, tint, button, turnColor } from "./ui.js";
 import { agentWord, turnWord, took, ago, agoText } from "./words.js";
 import { beadsDir, bdConfig, closeEpic, epicState, fleetMark, loadEpic, loadFleet } from "./bd.js";
 import { hostOf } from "./tree.js";
@@ -431,7 +431,6 @@ export class Wide {
   // ----- small marks -----------------------------------------------------------------------------------------------
 
   tone(t, k) { return { orch: t.accent, worker: t.working, reviewer: t.ansi5 ?? t.accent, you: t.blocked, done: t.done }[k] ?? t.muted; }
-  turnInk(t, x) { return { worker: t.working, reviewer: t.working, orch: t.accent, you: t.blocked, done: x.life.result === "failed" ? t.blocked : t.done }[x.turn] ?? t.muted; }
 
   // An agent is its harness's logo; the outline says what kind of agent it is: color, and shape (round reviewer).
   logo(t, role, harness, state, { id = null, title = "", size = 18 } = {}) {
@@ -464,7 +463,7 @@ export class Wide {
   }
 
   chip(t, m, s, id, cx0, h = 20) {
-    const ink = this.turnInk(t, s.by[id]);
+    const ink = turnColor(t, s.by[id]);
     return h_flex().id(`go-${cx0}-${id}`).h(h).px(h > 20 ? 8 : 5).gap(5).items_center().flex_none().rounded(5).bg(t.raised).text_size(META).text_color(t.foreground).cursor_pointer()
       .role("button").accessibility_label(`Open ${m.key[id]}`).hover((e) => e.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); this.go(Math.max(2, Math.round(this.Z)), cx, id); })
       .child(div().size(7).flex_none().rounded_full().bg(ink)).child(m.key[id]);
@@ -556,8 +555,8 @@ export class Wide {
         .when(Boolean(this.open && m), (e) => e.child(icon("next", t.muted)).child(div().flex_none().font_semibold().child(m?.key[this.open] ?? ""))));
       const facts = h_flex().flex_1().min_w(0).overflow_hidden().gap(16).items_center();
       if (s && !small) {
-        const done = s.tasks.filter((x) => x.turn === "done").length, run = m.agents.filter((a) => m.state(a, at) === "working").length, you = s.tasks.filter((x) => x.turn === "you");
-        facts.child(sum(`${done}/${s.tasks.length} done`)).when(run > 0, (e) => e.child(sum(`${run} working`, t.working)))
+        const run = m.agents.filter((a) => m.state(a, at) === "working").length, you = s.tasks.filter((x) => x.turn === "you");
+        facts.child(sum(s.sum.progress)).when(run > 0, (e) => e.child(sum(`${run} working`, t.working)))
           .when(you.length > 0, (e) => e.child(div().id("needs-you").px(8).h(22).flex().flex_none().items_center().rounded(6).bg(tint(t.blocked, "26")).font_semibold().text_color(t.blocked).cursor_pointer()
             .role("button").on_click((_e, cx) => this.go(2, cx, you[0].id)).child(`${you.length} need${you.length === 1 ? "s" : ""} you`)));
       }
@@ -575,7 +574,7 @@ export class Wide {
 
   // Close epic: a finished session whose epic is still open. Two clicks; the second reads the epic again first.
   closer(cx, t, row) {
-    if (row.orch?.startsWith("conv-") || row.live || row.epic.status === "closed" || row.done < row.beads.length) return div();
+    if (row.orch?.startsWith("conv-") || row.live || row.epic.status === "closed" || row.beads.some((b) => !b.life.settled)) return div();
     const sure = this.confirm === row.id;
     return h_flex().flex_none().gap(8).items_center().when(this.note?.id === row.id, (e) => e.child(div().max_w(260).truncate().text_size(META).text_color(t.blocked).child(this.note?.text ?? "")))
       .child(button(t, "close-epic", this.closing ? "Closing…" : sure ? "Click again to close" : "Close epic", { h: 26, enabled: !this.closing, onClick: (cx) => {
@@ -623,9 +622,9 @@ export class Wide {
     list.forEach((s, k) => {
       const top = lay.top(k), on = k === i;
       if (top > H || top < -lay.base - ROOM) return;
-      const ink = { live: t.working, left: t.blocked, done: t.done }[s.state.tone], time = (s.time ??= hm(s.from));
+      const ink = { live: t.working, left: t.blocked, done: t.done, closed: t.muted }[s.state.tone], time = (s.time ??= hm(s.from));
       const row = div().id(`row-${s.id}`).absolute().left(8).top(top).w(W - 16).h(on ? lay.base + ROOM : lay.base).overflow_hidden().rounded(9).border_1().border_color(on ? t.input : "#00000000").text_size(META)
-        .role("button").accessibility_label(s.label ??= `${s.title}, ${s.repo}, started ${dayOf(s)} ${time}, ${s.state.say}, ${s.done} of ${s.beads.length} beads done`)
+        .role("button").accessibility_label(s.label ??= `${s.title}, ${s.repo}, started ${dayOf(s)} ${time}, ${s.state.say}, ${s.progress}`)
         .on_click((_e, cx) => { if (!on) this.choose(s.id, cx); if (s.beads.length) this.go(1, cx); });
       row.transition("top", { duration: 150, easing: "ease-out" }).transition("height", { duration: 150, easing: "ease-out" });
       if (on) { row.bg(tint(t.foreground, "0e")); if (s.beads.length) row.cursor_pointer(); }
@@ -638,7 +637,7 @@ export class Wide {
       row.child(dot).child(title);
       if (c.repo) row.child(cell(X.repo, c.repo, s.repo).truncate().text_color(t.muted));
       if (c.state) row.child(cell(X.state, c.state, s.state.text).truncate().text_color(s.state.tone === "done" ? t.muted : ink));
-      if (s.beads.length) row.child(cell(X.beads, c.beads, `${s.done}/${s.beads.length}`).text_right().text_color(on ? t.foreground : t.muted));
+      if (s.counted) row.child(cell(X.beads, c.beads, `${s.done}/${s.counted}`).text_right().text_color(on ? t.foreground : t.muted));
       if (c.agents) {
         // The names of the marks: a pointer on a row opens it, so only the open one can be asked.
         const marks = s.kinds.map((g, j) => this.logo(t, g.role, g.harness, "idle", on ? { id: `k-${s.id}-${j}`, title: `${plural(g.n, g.role)}, ${HARNESS[g.harness] ?? "harness not recorded"}` } : {}).absolute().left(j * 22 + X.agents).top((lh - 18) / 2));
@@ -665,7 +664,7 @@ export class Wide {
       const say = gist(this.whole.get(s.id)?.session?.beads[0]);
       return el.child(div().max_w(760).max_h(40).overflow_hidden().child(s.beads[0].title)).when(Boolean(say), (e) => e.child(div().max_w(640).max_h(36).overflow_hidden().mt(2).text_size(META).line_height("18px").text_color(t.muted).child(say)));
     }
-    return el.children(s.about.lines.map((l) => p(l.text, { run: t.working, no: t.muted }[l.state] ?? t.foreground))).when(s.about.more > 0, (e) => e.child(p(`and ${s.about.more} more`, t.muted)));
+    return el.children(s.about.lines.map((l) => p(l.text, { run: t.working, no: t.muted, closed: t.muted }[l.state] ?? t.foreground))).when(s.about.more > 0, (e) => e.child(p(`and ${s.about.more} more`, t.muted)));
   }
 
   // ----- the opened session ------------------------------------------------------------------------------------------
@@ -704,7 +703,7 @@ export class Wide {
       const el = slide(box(div().id(`card-${id}`), b)).overflow_hidden().opacity(dim * z).transition("opacity", SLIDE);
       if (open) stage.child(this.card(el, cx, t, m, s, at, id, { W: sizeOf(1).w * (this.Z > 2.5 ? 1 : 0) + sizeOf(0).w * (this.Z > 2.5 ? 0 : 1), H: this.Z > 2.5 ? sizeOf(1).h : sizeOf(0).h }));
       else {
-        el.cursor_pointer().role("button").accessibility_label(`${m.key[id]}, ${turnWord(s.by[id])}, ${s.by[id].title}`).on_click((_e, cx) => { cx.stop_propagation(); this.go(2, cx, id); });
+        el.cursor_pointer().role("button").accessibility_label(`${m.key[id]}, ${turnWord(s.by[id])}, ${s.by[id].title}${s.by[id].reason ? `, ${s.by[id].reason}` : ""}`).on_click((_e, cx) => { cx.stop_propagation(); this.go(2, cx, id); });
         stage.child(time ? this.lane(el, cx, t, m, s, at, id, { act: act.get(id), wide, SW, lh: lanes.lh }) : this.bead(el, cx, t, m, s, at, id, { act: act.get(id), on: id === focus, b: boxes.get(id) }));
       }
     }
@@ -723,7 +722,7 @@ export class Wide {
     // Links that look the same are one shape.
     const draw = (edges, width, color) => {
       for (const met of [false, true]) {
-        const p = PathBuilder.stroke(width), list = edges.filter(([a]) => (s.by[a].turn === "done") === met);
+        const p = PathBuilder.stroke(width), list = edges.filter(([a]) => (s.by[a].life.result === "succeeded") === met);
         if (!list.length) continue;
         if (!met) p.dash_array([4, 4]);
         for (const [from, to] of list) {
@@ -761,14 +760,15 @@ export class Wide {
   // ----- a bead on the map -------------------------------------------------------------------------------------------
 
   bead(el, cx, t, m, s, at, id, { act, on, b }) {
-    const x = s.by[id], ink = this.turnInk(t, x), hue = act && this.tone(t, act), wait = ["waiting", "queued", "slot"].includes(x.turn), says = this.pulses.find((p) => p.e.task === id);
+    const x = s.by[id], ink = turnColor(t, x), hue = act && this.tone(t, act), wait = ["waiting", "queued", "slot"].includes(x.turn), says = this.pulses.find((p) => p.e.task === id);
     el.rounded(9).border_1().border_color(hue ?? (x.turn === "you" ? t.blocked : on ? t.muted : t.input)).bg(t.background).when(wait && !on, (e) => e.border_dashed()).when(on, (e) => e.shadow_lg());
     if (hue && !on) el.child(div().absolute().inset_0().bg(tint(hue, "17")));
     if (on) return el.child(this.preview(t, m, s, at, id, act));
     const pr = prN(x.life.pr), list = marks(m, m.seenBy(id, at), at);
     const inside = v_flex().absolute().left(0).top(0).w(b.w).h(b.h).px(9).py(6).gap(4)
       .child(h_flex().gap(7).h(18).flex_none().items_center().min_w(0).child(this.dot(t, x, hue ?? ink, Boolean(hue))).child(cut((b.w < 100 ? m.key[id].replace(/^[A-Z][A-Z0-9]*-(?=\d+$)/, "") : m.key[id])).font_semibold()));
-    if (says && b.h < 70) inside.child(cut(orchWord(says.e).replace(/:$/, "")).text_size(META).font_semibold().text_color(this.tone(t, evTone(says.e))));
+    if (x.life.settled && b.h > 40) inside.child(cut([turnWord(x), x.reason].filter(Boolean).join(" · ")).text_size(META).text_color(ink));
+    else if (says && b.h < 70) inside.child(cut(orchWord(says.e).replace(/:$/, "")).text_size(META).font_semibold().text_color(this.tone(t, evTone(says.e))));
     else if (b.h > 40) inside.child(h_flex().h(18).flex_none().gap(3).items_center().min_w(0).overflow_hidden().child(this.stack(t, list)).when(Boolean(pr) && b.w > 90, (e) => e.child(div().flex_1()).child(div().flex_none().text_size(META).text_color(t.muted).child(`#${pr}`))));
     if (b.h >= 70) inside.child(div().h(34).overflow_hidden().text_size(META).line_height("17px").text_color(says ? this.tone(t, evTone(says.e)) : t.foreground).child(says ? orchWord(says.e) : x.title));
     return el.child(inside);
@@ -776,14 +776,14 @@ export class Wide {
 
   // The hovered card: what it is, who is on it, what it is tied to. It takes the height its content measures.
   preview(t, m, s, at, id, act) {
-    const x = s.by[id], ink = this.turnInk(t, x), rank = { working: 0, blocked: 0, idle: 1, hibernated: 2, ended: 3 }, list = m.seenBy(id, at).sort((a, b) => rank[m.state(a, at)] - rank[m.state(b, at)] || b.start - a.start);
-    const pr = prN(x.life.pr), say = gist(m.bead[id], 200), W = Math.min(PREVIEW, this.size.w - 20);
+    const x = s.by[id], ink = turnColor(t, x), rank = { working: 0, blocked: 0, idle: 1, hibernated: 2, ended: 3 }, list = m.seenBy(id, at).sort((a, b) => rank[m.state(a, at)] - rank[m.state(b, at)] || b.start - a.start);
+    const pr = prN(x.life.pr), say = x.reason || gist(m.bead[id], 200), W = Math.min(PREVIEW, this.size.w - 20);
     const row = (a) => { const st = m.state(a, at); return h_flex().h(20).gap(8).items_center().min_w(0).text_size(META).child(this.mark(t, m, a, st)).child(h_flex().gap(6).flex_none().child(div().font_medium().child(shortName(a))).when(a.role === "reviewer", (e) => e.child(div().text_color(t.muted).child(`Round ${a.round}`))))
       .child(cut(agentLine(m, a, at, this.said(m, a))).flex_1().text_color(st === "working" ? t.foreground : t.muted)).child(div().flex_none().text_color(t.muted).child(took(0, m.worked(a, at)))); };
     const tie = (label, ids) => {
       const left = label === "Waits on" ? ids.filter((d) => s.by[d].turn !== "done") : ids, met = ids.length - left.length;
       return h_flex().gap(12).items_start().text_size(META).text_color(t.muted).child(div().w(56).flex_none().line_height("20px").child(label)).child(h_flex().flex_1().min_w(0).gap(4).flex_wrap().items_center().min_h(20)
-        .children(left.slice(0, 3).map((d) => this.chip(t, m, s, d, `pv-${label}`))).when(left.length > 3, (e) => e.child(`${left.length - 3} more`)).when(met > 0, (e) => e.child(left.length ? `${met} done` : `Nothing now, ${met} done`)));
+        .children(left.slice(0, 3).map((d) => this.chip(t, m, s, d, `pv-${label}`))).when(left.length > 3, (e) => e.child(`${left.length - 3} more`)).when(met > 0, (e) => e.child(left.length ? `${met} closed` : `Nothing now, ${met} closed`)));
     };
     return v_flex().w(W).px(16).pt(14).pb(16)
       .on_size_change((sz, cx) => { const h = Math.ceil(sz.height / zoomOf()) + 2; if (Math.abs((this.tall.get(id) ?? 0) - h) > 1) { this.tall.set(id, h); this.draw(cx); } })
@@ -893,7 +893,7 @@ export class Wide {
   branches() {
     const el = div().absolute().inset_0(), focus = this.focus();
     if (!this.time?.wide.fan) return el;
-    const { t, m, s, lanes, wide } = this.time, X = (id) => 4.5 + this.laneX(m, id, wide), Y = (id) => lanes.boxes.get(id).y - 0.5, met = ([a]) => s.by[a].turn === "done";
+    const { t, m, s, lanes, wide } = this.time, X = (id) => 4.5 + this.laneX(m, id, wide), Y = (id) => lanes.boxes.get(id).y - 0.5, met = ([a]) => s.by[a].life.result === "succeeded";
     const path = (edges, width) => {
       const p = PathBuilder.stroke(width);
       for (const [a, b] of edges) {
@@ -933,7 +933,7 @@ export class Wide {
   }
 
   lane(el, cx, t, m, s, at, id, { act, wide, SW, lh }) {
-    const x = s.by[id], ink = this.turnInk(t, x), hue = act && this.tone(t, act), run = m.running(id, at), list = m.seenBy(id, at), px = wide.X(at), slim = wide.slim;
+    const x = s.by[id], ink = turnColor(t, x), hue = act && this.tone(t, act), run = m.running(id, at), list = m.seenBy(id, at), px = wide.X(at), slim = wide.slim;
     const wait = list.length || x.turn === "done" ? [] : m.deps[id].filter((d) => s.by[d].turn !== "done");
     if (hue) el.bg(tint(hue, "0d"));
     const inside = this.appear(div().absolute().left(0).top(0).w(SW).h(lh), `lane-${id}`, cx);
@@ -972,7 +972,7 @@ export class Wide {
       for (const [i, { a, x, e, l, r }] of spans.entries()) el.child(div().id(`bar-${a.id}-${i}`).absolute().left(l).top(top).w(r - l).h(bh).rounded(2).bg(ink).when(Boolean(this.pick) && this.pick !== a.id, (b) => b.opacity(0.3)).cursor_pointer()
         .tooltip(`${shortName(a)}, ${HARNESS[a.harness] ?? "harness not recorded"}, ${hm(x)}${e < m.T1 ? ` to ${hm(e)}` : ""}`).on_click((_e, cx) => { cx.stop_propagation(); pressed(a, cx); }));
     }
-    if (done && done.at <= at) el.child(div().id(`merged-${id}`).absolute().left(X(done.at) - dot / 2).top(top0 - dot / 2).size(dot).rounded_full().border_2().border_color(t.canvas).bg(t.done).tooltip(`${evWord(done)} ${hm(done.at)}`));
+    if (done && done.at <= at) el.child(div().id(`merged-${id}`).absolute().left(X(done.at) - dot / 2).top(top0 - dot / 2).size(dot).rounded_full().border_2().border_color(t.canvas).bg(this.tone(t, evTone(done))).tooltip(`${evWord(done)} ${hm(done.at)}`));
   }
 
   // ----- the bead's card ---------------------------------------------------------------------------------------------
@@ -980,13 +980,14 @@ export class Wide {
   // The same card on the map and the timeline. Its inside is laid out at its final size and the card opens over it, so
   // nothing reflows on the way.
   card(el, cx, t, m, s, at, id, { W, H }) {
-    const x = s.by[id], b = m.bead[id], ink = this.turnInk(t, x), agents = m.seenBy(id, at).sort((a, b) => a.start - b.start), large = this.Z > 2.5, IW = W - 50;
+    const x = s.by[id], b = m.bead[id], ink = turnColor(t, x), agents = m.seenBy(id, at).sort((a, b) => a.start - b.start), large = this.Z > 2.5, IW = W - 50;
     if (this.pick && !agents.some((a) => a.id === this.pick)) this.pick = null;
     this.remote.ensure(b.external_ref, cx);
     el.rounded(9).border_1().border_color(t.input).bg(t.background).shadow_lg().on_click((_e, cx) => cx.stop_propagation());
     const inside = this.appear(v_flex(), `open-${id}`, cx).absolute().left(0).top(0).w(W - 2).h(H - 2).px(24).pt(18).pb(16);
     inside.child(h_flex().flex_none().gap(8).items_center().child(this.dot(t, x, ink)).child(div().font_semibold().child(m.key[id])).child(cut(turnWord(x)).flex_1().text_size(META).text_color(ink)).child(this.iconButton(t, "card-close", "close", "Close (scroll down, or Esc)", false, (cx) => this.go(1, cx))));
     inside.child(div().flex_none().mt(4).text_size(20).line_height("26px").font_semibold().child(x.title)).child(this.facts(t, m, s, at, id).mt(8));
+    if (x.reason) inside.child(div().mt(6).text_color(t.muted).child(x.reason));
     if (x.turn === "you") inside.child(h_flex().flex_none().mt(16).px(12).py(8).gap(12).items_center().rounded(7).bg(tint(t.blocked, "26")).child(div().flex_1().min_w(0).max_h(56).overflow_hidden().line_height("18px").child((x.life.holdQuestion || "The orchestrator asked for your answer.").replace(/^#+\s*(Question\s+)?/, "")))
       .when(m.live && m.isNow(at), (e) => e.child(button(t, "card-answer", "Answer", { h: 26, primary: true, onClick: (cx) => this.host.answer(m.epic.metadata.session, m.epic.id, id, cx) }))));
     if (agents.length) inside.child(this.cardTrace(t, m, at, id, IW, agents).mt(18));

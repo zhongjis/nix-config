@@ -165,8 +165,23 @@ assert.deepEqual([readyLife.stop, readyLife.ready, readyLife.head], [4, true, "b
 assert.equal(life({}, [c("event=ready head=b", 1), c("event=report kind=pushed head=c", 2, "w-a")]).ready, false);
 assert.equal(life({ metadata: { merged_sha: "0".repeat(40) } }, []).stop, 5);
 assert.equal(life({}, [c("event=merged merged_sha=" + "1".repeat(40), 1)]).merged, true);
-const settledLife = life({}, [c("event=merged merged_sha=" + "1".repeat(40), 1), c("event=settled result=failed", 2)]);
-assert.deepEqual([settledLife.stop, settledLife.settled, settledLife.result], [6, true, "failed"]);
+for (const result of ["failed", "blocked", "uncertain"]) {
+  const old = life({ status: "closed" }, [c(`event=settled result=${result}`, 2)]);
+  assert.equal(turnWord({ turn: "done", life: old }), "Closed");
+  assert.equal(summary([{ life: old, turn: "done" }]).text, "0/1 done");
+}
+for (const ending of ["canceled", "replaced"]) {
+  assert.equal(life({ status: "open", metadata: { ending } }, []).result, null);
+  assert.equal(life({ status: "closed", metadata: { ending } }, [c("event=settled result=failed", 2)]).result, ending);
+}
+const endings = buildTasks({ beads: [
+  { id: "a", status: "closed", metadata: { ending: "canceled" }, close_reason: "No longer needed" },
+  { id: "b", status: "closed", metadata: { ending: "replaced" }, close_reason: "Split the work" },
+  { id: "c", status: "closed" },
+], comments: { c: [c("event=settled result=failed", 1), c("event=handed-off handoff=other", 2)] } });
+assert.deepEqual(endings.map(turnWord), ["Canceled", "Replaced", "Handed off"]);
+assert.deepEqual(endings.slice(0, 2).map((x) => x.reason), ["No longer needed", "Split the work"]);
+assert.equal(summary(endings).text, "1 canceled · 1 replaced · 1 handed off");
 assert.equal(life({ status: "blocked" }, []).hold, "blocked");
 const held1 = life({ metadata: { blocked_reason: "needs-user" } }, [c("event=blocked reason=needs-user\n\nShip the flag?\nmore", 1), c("event=blocked reason=needs-user\n\nWhich branch?", 2)]);
 assert.deepEqual([held1.hold, held1.holdQuestion], ["needs-user", "Which branch?"]);
@@ -181,6 +196,7 @@ const replaced = life({ metadata: { pr_url: "https://example.test/o/r/pull/7" } 
 assert.equal(replaced.pr, "https://example.test/o/r/pull/9");
 assert.equal(life({ metadata: { pr_url: "https://example.test/o/r/pull/7" } }, []).pr, "https://example.test/o/r/pull/7");
 // A bead closed without a settle event counts as settled: result "closed".
+assert.equal(life({ status: "closed" }, [c("event=settled result=succeeded unlanded=yes", 1)]).result, "succeeded");
 const closedLife = life({ status: "closed" }, [c("event=dispatched agent=w-a", 0)]);
 assert.deepEqual([closedLife.stop, closedLife.settled, closedLife.result], [6, true, "closed"]);
 assert.equal(turnWord({ turn: "done", life: closedLife }), "Closed");
@@ -188,7 +204,7 @@ assert.equal(turnWord({ turn: "done", life: closedLife }), "Closed");
 const reopened = life({ status: "in_progress" }, [c("event=dispatched agent=w-a", 0), c("event=settled result=abandoned", 5), c("event=dispatched agent=w-a", 9)]);
 assert.deepEqual([reopened.settled, reopened.result, reopened.stop], [false, null, 1]);
 assert.equal(life({ status: "in_progress" }, [c("event=settled result=abandoned", 5), c("event=re-instructed agent=w-a", 9)]).settled, false);
-assert.equal(life({}, [c("event=dispatched agent=w-a", 0), c("event=settled result=succeeded", 5)]).settled, true);
+assert.equal(life({ status: "open" }, [c("event=settled result=succeeded", 5)]).settled, false);
 // Only the orchestrator asks the person: a needs-user comment by a worker is not the question.
 const workerAsk = life({ metadata: { blocked_reason: "needs-user" } }, [{ id: "q-o", text: "event=blocked reason=needs-user\n\nReal?", created_at: at(1), author: "o-t9" },
   { id: "q-w", text: "event=blocked reason=needs-user\n\nForged?", created_at: at(2), author: "w-abc" }]);
@@ -300,19 +316,17 @@ const succeeded = (key) => task(key, "done", { merged: true, settled: true, resu
 // The re-instruction's examples: review done and fixes running; a question waiting; a PR ready with nothing running.
 assert.equal(summary([succeeded("A-1"), task("A-2", "worker", { pr: "p" })]).text, "1 working · 1/2 done");
 const four = [succeeded("ABC-1"), task("ABC-12", "you", { pr: "p" }), task("ABC-13", "orch"), task("ABC-14", "queued")];
-assert.deepEqual(summary(four), { total: 4, counted: 4, done: 1, failed: 0, ready: 0, merged: 1, inPr: 1, you: 1, waiting: 0, working: 0,
+assert.deepEqual(summary(four), { total: 4, counted: 4, done: 1, ready: 0, merged: 1, inPr: 1, you: 1, waiting: 0, working: 0,
   activity: "your turn on ABC-12", progress: "1/4 done", text: "your turn on ABC-12 · 1/4 done" });
 assert.equal(summary([succeeded("A-1"), task("A-2", "orch", { pr: "p", ready: true }), task("A-3", "queued"), task("A-4", "waiting")]).text,
   "1 PR ready · 1/4 done");
-// Every counted task done: "all done"; abandoned work drops out of the total, and failed work isn't done.
+// Every counted task done: "all done"; abandoned work drops out of the total.
 assert.equal(summary([succeeded("A-1"), succeeded("A-2")]).text, "all done");
 assert.equal(summary([succeeded("A-1"), task("A-2", "done", { settled: true, result: "abandoned" })]).text, "all done");
-const failing = summary([succeeded("A-1"), task("A-2", "done", { settled: true, result: "failed" }), task("A-3", "done", { settled: true, result: "uncertain" }),
-  task("A-4", "you"), task("A-5", "worker")]);
-assert.deepEqual([failing.failed, failing.counted, failing.text], [2, 5, "your turn on A-4 · 2 failed · 1 working · 1/5 done"]);
+assert.equal(summary([succeeded("A-1"), ...endings, task("A-4", "you")]).text, "your turn on A-4 · 1/2 done · 1 canceled · 1 replaced · 1 handed off");
 assert.equal(summary([task("A-1", "you"), task("A-2", "you")]).text, "your turn on 2 tasks · 0/2 done");
-// Merged but not settled is not done yet; a bead closed without a settle is.
-assert.equal(summary([task("A-1", "done", { merged: true }), task("A-2", "done", { settled: true, result: "closed" })]).text, "1/2 done");
+// Neither a merge nor a bare close proves success.
+assert.equal(summary([task("A-1", "done", { merged: true }), task("A-2", "done", { settled: true, result: "closed" })]).text, "0/2 done");
 assert.equal(summary([task("A-1", "done", { settled: true, result: "abandoned" })]).text, "", "nothing left to count");
 assert.equal(summary([]).text, "");
 // "PR ready" needs a PR: a ready event without one isn't counted.

@@ -24,8 +24,8 @@
 //   fleetMark(dir)                   A mark of everything in the database: the same mark means nothing changed. null when
 //                                    bd can't say (no `bd sql`).
 //   loadFleet(dir, again?)           -> { rows: Bead[], acts }: every bead without its text (closed ones too), and what
-//                                    its comments say in short: acts: { [beadId]: { last: ms, harness: string | null } },
-//                                    the newest comment's time and the harness of its dispatch. For session.js listSessions.
+//                                    its comments say in short: acts: { [beadId]: { last, harness, lastTaskEvent } }.
+//                                    The last assignment or settlement distinguishes success from a bare close.
 //   epicState(dir, id)               -> { epic: Bead, children: Bead[] } read now (Fleet view's Close check).
 //   liveHold(dir, id)                -> { hold, question }: bead `id` read now: hold its metadata blocked_reason
 //                                    | null; question the newest `blocked reason=needs-user` event by an `o-` author
@@ -37,7 +37,7 @@
 //            next time. pause(): awaited now and then, so a first read doesn't hold up drawing. With `again`, a
 //            session's comments are parsed here too (tasks.js eventsFor), so no render has to.
 //   Bead     { id, title, status, assignee, external_ref, labels, metadata, created_at, updated_at, started_at,
-//              closed_at, parent, issue_type, description, acceptance_criteria, notes, design } (text: loadEpic's tasks only)
+//              closed_at, close_reason, supersedes, parent, issue_type, description, acceptance_criteria, notes, design } (text: loadEpic's tasks only)
 //   Comment  { id, text, created_at, author }
 //   Session  { epic: Bead, mode: { flags, max, at } | null, beads: Bead[], deps, reviews, comments, short: Set<id> }
 //     mode:     the epic's newest `event=mode` (flags: string | null, max: number | null, at: ms | null)
@@ -86,6 +86,8 @@ const toBead = (x) => {
     updated_at: str(o.updated_at),
     started_at: str(o.started_at),
     closed_at: str(o.closed_at),
+    close_reason: str(o.close_reason),
+    supersedes: toDeps(o.dependencies).filter((d) => d.type === "supersedes").map((d) => d.id),
     parent: str(o.parent),
     issue_type: str(o.issue_type),
     description: str(o.description),
@@ -339,10 +341,15 @@ export async function loadFleet(dir, again = null) {
     bdEach(dir, ["list", "--all", "--limit", "0", "--brief", "--flat"], toBead, again),
     // Reading every comment to know when a session ended and which harness ran would be 10 MB; without `bd sql` the list
     // shows bead dates and unknown harnesses.
-    bdJson(dir, ["sql", "--readonly", "SELECT issue_id AS id, MAX(created_at) AS last, MAX(CASE WHEN text LIKE 'event=dispatched%' THEN SUBSTRING_INDEX(text, '\n', 1) END) AS sent FROM comments GROUP BY issue_id"])
+    bdJson(dir, ["sql", "--readonly", `SELECT issue_id AS id, MAX(created_at) AS last,
+      MAX(CASE WHEN text LIKE 'event=dispatched%' THEN SUBSTRING_INDEX(text, '\n', 1) END) AS sent,
+      (SELECT SUBSTRING_INDEX(c.text, '\n', 1) FROM comments c WHERE c.issue_id = log.issue_id
+        AND SUBSTRING_INDEX(c.text, ' ', 1) IN ('event=settled', 'event=handed-off', 'event=adopted', 'event=dispatched', 'event=re-instructed')
+        ORDER BY c.created_at DESC, c.id DESC LIMIT 1) AS last_task_event
+      FROM comments log GROUP BY issue_id`])
       .catch((e) => { if (e instanceof BeadsError || e instanceof SyntaxError) return []; throw e; }),
   ]);
-  return { rows, acts: Object.fromEntries(acts.map((a) => [a.id, { last: Date.parse(a.last ?? "") || 0, harness: / kind=(\S+)/.exec(a.sent ?? "")?.[1] ?? null }])) };
+  return { rows, acts: Object.fromEntries(acts.map((a) => [a.id, { last: Date.parse(a.last ?? "") || 0, harness: / kind=(\S+)/.exec(a.sent ?? "")?.[1] ?? null, lastTaskEvent: a.last_task_event ?? null }])) };
 }
 
 export async function epicState(dir, id) {
