@@ -350,7 +350,8 @@ const wide = fleet.wide, epicRow = { ...session.epic, title: "orch: ship it", is
 const rows = [epicRow, ...session.beads.map((b) => ({ ...b, parent: "e1", created_at: iso(-90), issue_type: "task" })), { ...epicRow, id: "e9", title: "orch: older", metadata: { session: "Q" }, created_at: iso(-900) },
   { id: "b9", title: "Nine", status: "closed", parent: "e9", metadata: {}, created_at: iso(-890), closed_at: iso(-800) }];
 wide.fleet = { rows, acts: {}, at: now, error: null };
-wide.whole.set("e1", { session: { ...session, deps: { b3: [{ id: "b2", type: "blocks", status: "in_progress" }] } }, at: now });
+wide.whole.set("e1", { session: { ...session, beads: [...session.beads, { id: "b1", title: "One", status: "closed", metadata: {}, closed_at: iso(-70) }],
+  deps: { b3: [{ id: "b2", type: "blocks", status: "in_progress" }, { id: "b1", type: "blocks", status: "closed" }] } }, at: now });
 wide.size = { w: 1400, h: 900 };
 fleet.toggleWide(cx);
 jobs.length = 0; // the refresh it asks for reads bd: not under test
@@ -404,7 +405,15 @@ assert.equal(wide.Z, 2);
 assert.ok(find(tree, "card-close") && texts(tree).includes("Details"), "the bead's card");
 tree = press("e");
 assert.equal(wide.Z, 3);
-for (const z of [2, 1]) { press("escape"); assert.equal(wide.Z, z); }
+press("escape");
+assert.equal(wide.Z, 2);
+wide.go(2, cx, "b3");
+tree = draw();
+assert.ok(find(tree, "go-foot-Waits on-b2") && find(tree, "go-foot-Met-b1"), "both current and met prerequisites are clickable");
+find(tree, "go-foot-Met-b1").handlers.on_click({}, cx);
+assert.equal(wide.open, "b1");
+press("escape");
+assert.equal(wide.Z, 1);
 press("escape"); // lets go of the bead first
 tree = press("escape");
 assert.equal(wide.Z, 0, "the session list");

@@ -998,7 +998,9 @@ export class Wide {
     inside.child(h_flex().mt(16).gap(GUT).flex_1().min_h(0).items_start()
       .child(this.told(t, m, s, at, id).w(LW).h_full().flex_none()).child(agents.length ? this.tree(t, m, at, agents, RW, large).w(RW).h_full().flex_none() : this.nobody(t, m, s, id).w(RW).flex_none()));
     const ties = (label, ids) => h_flex().gap(6).flex_wrap().items_center().child(label).children(ids.map((d) => this.chip(t, m, s, d, `foot-${label}`, 24))).when(!ids.length, (e) => e.child("nothing"));
-    inside.child(h_flex().flex_none().mt(16).pt(14).gap(28).flex_wrap().border_t_1().border_color(t.border).text_size(META).text_color(t.muted).child(ties("Waits on", x.waitsOn.map((d) => d.id))).child(ties("Unblocks", m.outs[id])));
+    const met = m.deps[id].filter((d) => s.by[d].met);
+    inside.child(h_flex().flex_none().mt(16).pt(14).gap(28).flex_wrap().border_t_1().border_color(t.border).text_size(META).text_color(t.muted)
+      .child(ties("Waits on", x.waitsOn.map((d) => d.id))).when(met.length > 0, (e) => e.child(ties("Met", met))).child(ties("Unblocks", m.outs[id])));
     return el.child(inside);
   }
 
