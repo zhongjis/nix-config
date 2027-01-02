@@ -234,7 +234,7 @@ db = fakeDb();
 const fleet = await loadFleet("/beads");
 assert.equal(fleet.rows.length, all().length);
 assert.deepEqual(fleet.acts, { b1: { last: Date.parse(at(101)), harness: "pi", lastTaskEvent: "event=settled result=succeeded" }, b2: { last: Date.parse(at(110)), harness: null, lastTaskEvent: null } });
-db.tasks.b1 = [{ id: "rv0", title: "Review b1", status: "closed", parent: "b1", metadata: { review_task: "b1" } }];
+db.tasks.b1 = [{ id: "rv0", title: "Review b1", status: "closed", metadata: { review_task: "b1" } }];
 const { rows: rv } = await loadFleet("/beads");
 assert.deepEqual((await loadEpic(session.epic, "/beads", rv)).reviews.b1.map((r) => r.id), ["rv0"]);
 assert.equal((await loadEpic(session.epic, "/beads")).reviews.b1, undefined, "the panel leaves a closed task's reviews out");
