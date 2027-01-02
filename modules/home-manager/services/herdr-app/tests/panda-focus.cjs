@@ -373,7 +373,7 @@ test("summaries count closed, idle and hibernated tasks as the panel does", asyn
   f.sessions = new Map([["O", { session: s, extra: 0 }]]);
   f.render(); f.mod.summarize(f.cx); await f.drain();
   const got = f.shared["orch.summary"].O;
-  assert.deepEqual([got.total, got.working, got.you, got.inPr, got.done, got.text], [3, 0, 0, 1, 0, "0/3 done"]);
+  assert.deepEqual([got.total, got.working, got.you, got.inPr, got.done, got.text], [3, 0, 0, 1, 0, "0/2 done · 1 closed"]);
 });
 
 test("a Codex worker never hibernates, even labelled hibernate=ok", () => {

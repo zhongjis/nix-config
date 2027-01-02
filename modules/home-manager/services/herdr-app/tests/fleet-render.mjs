@@ -412,7 +412,8 @@ assert.ok(find(tree, "row-e1") && find(tree, "row-e9"));
 assert.equal(find(tree, "close-epic"), null);
 // A finished session whose epic is open offers Close epic, and one click never closes it.
 wide.whole.set("e9", { session: { epic: rows[3], mode: null, beads: [rows[4]], deps: {}, reviews: {}, comments: {} }, at: now });
-press("down");
+tree = press("down");
+assert.ok(texts(find(tree, "row-e9")).includes("1 closed"));
 tree = press("enter");
 w.bd.length = 0;
 tree = draw();
@@ -468,6 +469,9 @@ canceled.beads = [...session.beads, { ...closedTask, metadata: { ending: "cancel
 fleet.data.set("conv-demo", { session: canceled, extra: 0, error: null, at: now });
 const folded = texts(find(render(), "task-b9"));
 assert.ok(folded.some((line) => line.startsWith("Canceled")) && folded.includes("Skip the migration"));
+const replaced = { ...closedTask, metadata: { ending: "replaced" }, supersedes: ["b2"] };
+fleet.data.set("conv-demo", { session: { ...canceled, beads: [...session.beads, replaced] }, extra: 0, error: null, at: now });
+assert.ok(texts(find(render(), "task-b9")).includes("Replaced by: Two"));
 put(); w.bd.length = 0; fleet.open("b9", cx);
 tree = render();
 assert.ok(find(tree, "history-wait") && !find(tree, "tf-all"), "the timeline waits");

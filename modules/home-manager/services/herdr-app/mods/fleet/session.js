@@ -18,7 +18,7 @@
 //   mapLayout, laneLayout, part, treeLayout   where things go, in px
 
 import { held } from "./events.js";
-import { buildTasks, eventsFor, knownEvents, lifecycle, summary, taskKey } from "./tasks.js";
+import { buildTasks, eventsFor, isBatch, knownEvents, lifecycle, summary, taskKey } from "./tasks.js";
 import { hostOf } from "./tree.js";
 import { agentWord, eventWord, reportWord, took, ago } from "./words.js";
 
@@ -173,7 +173,7 @@ export function openSession({ session, terms = [], listed = new Map(), hibernate
         comments[b.id] = upto(b.id, S.comments[b.id], t);
         reviews[b.id] = (S.reviews[b.id] ?? []).filter((r) => ms(r.created_at) <= t).map((r) => { comments[r.id] = upto(r.id, S.comments[r.id], t); return { ...r, status: r.closed_at && ms(r.closed_at) <= t ? "closed" : "in_progress" }; });
         const own = acts[b.id], seen = before(own, t, (e) => e.at), newest = (...n) => { for (let i = seen - 1; i >= 0; i--) if (n.includes(own[i].name)) return own[i]; return null; }, last = (...n) => newest(...n)?.at ?? 0;
-        const md = { ending: b.metadata.ending }, hold = newest("blocked");
+        const md = { ending: b.metadata.ending, batch: b.metadata.batch }, hold = newest("blocked");
         if (hold && hold.at > last("decided", "re-instructed", "settled")) md.blocked_reason = hold.f.reason ?? "blocked";
         return { ...b, status: b.closed_at && ms(b.closed_at) <= t ? "closed" : last("dispatched") ? "in_progress" : "open", metadata: { ...(b.metadata.key ? { key: b.metadata.key } : {}), ...md } };
       });
@@ -283,7 +283,9 @@ export function listSessions({ rows, acts = {}, terms = [], listed = new Map(), 
   const byName = new Map(rows.filter((b) => b.assignee && harnessOf(acts[b.id]?.harness)).map((b) => [b.assignee, harnessOf(acts[b.id].harness)]));
   // A closed epic without beads was a one-off (a review, a dropped plan): nothing to see in it.
   return rows.filter((e) => e.issue_type === "epic" && e.metadata.session && (e.status !== "closed" || (kids.get(e.id) ?? []).some((b) => !isReview(b)))).map((e) => {
-    const list = (kids.get(e.id) ?? []).filter((b) => !isReview(b)), orch = e.metadata.session, live = e.status !== "closed" && alive.has(hostOf(terms, orch));
+    const direct = (kids.get(e.id) ?? []).filter((b) => !isReview(b));
+    const list = [...direct, ...direct.filter(isBatch).flatMap((b) => kids.get(b.id) ?? []).filter((b) => !isReview(b))];
+    const orch = e.metadata.session, live = e.status !== "closed" && alive.has(hostOf(terms, orch));
     const beads = list.map((b) => {
       const text = acts[b.id]?.lastTaskEvent, life = lifecycle(b, text ? eventsFor([{ text }]) : []);
       const state = life.settled ? (life.result === "succeeded" ? "ok" : "closed") : b.started_at || b.status === "in_progress" || b.status === "blocked" ? "run" : "no";
@@ -294,18 +296,19 @@ export function listSessions({ rows, acts = {}, terms = [], listed = new Map(), 
     const to = live ? now : Math.max(from + MIN, ...ids.map((id) => acts[id]?.last ?? 0), ...beads.map((b) => b.to ?? 0));
     const kinds = new Map(), count = (role, h) => { const k = `${role}|${h}`; kinds.set(k, (kinds.get(k) ?? 0) + 1); };
     for (const b of list) { if (acts[b.id]?.harness || /^w-/.test(b.assignee ?? "")) count("worker", harnessOf(acts[b.id]?.harness) ?? harnessOf(b.metadata.agent_harness)); for (const r of reviewed.get(b.id) ?? []) count("reviewer", harnessOf(acts[r.id]?.harness) ?? byName.get(r.assignee) ?? null); }
-    const { done, counted, progress } = summary(beads);
-    const n = beads.length, left = beads.filter((b) => !b.life.settled).length, hold = live ? beads.filter((b) => b.hold).length : 0;
+    const { done, counted, total, progress } = summary(beads);
+    const showProgress = total > counted && Boolean(progress), limit = showProgress ? SHOW - 1 : SHOW;
+    const n = beads.length, left = counted - done, hold = live ? beads.filter((b) => b.hold).length : 0;
     const run = live ? terms.filter((k) => isLive(k) && k.labels?.orch === orch && (listed.get(k.address) ?? k.status?.state ?? k.status) === "working").length : 0;
     const st = hold ? ["left", "Waiting for you", `${plural(hold, "bead")} waiting for your answer`] : live ? ["live", run ? `${plural(run, "agent")} working` : "Live", run ? `${plural(run, "agent")} working` : "The orchestrator is live"]
       : !n ? ["left", "No beads", "Ended before it had beads"] : left ? ["left", `${plural(left, "bead")} left open`, `Ended with ${plural(left, "bead")} open`]
         : done && done === counted ? ["done", "Done", e.status === "closed" ? "All counted beads done" : "All counted beads done, epic still open"] : ["closed", "Closed", "All beads closed"];
     // The open row says what the session is about: an epic has no description, so its bead titles say it, the ones
     // being worked on first, then in the order they began.
-    const told = [...beads].sort((a, b) => (live ? (b.state === "run") - (a.state === "run") : 0) || (a.from ?? Infinity) - (b.from ?? Infinity) || a.at - b.at), top = told.length === SHOW + 1 ? told : told.slice(0, SHOW);
+    const told = [...beads].sort((a, b) => (live ? (b.state === "run") - (a.state === "run") : 0) || (a.from ?? Infinity) - (b.from ?? Infinity) || a.at - b.at), top = told.length === limit + 1 ? told : told.slice(0, limit);
     return { id: e.id, title: (e.title ?? e.id).replace(/^orch:\s*/i, ""), orch, live, epic: e, repo: repoOf(e.metadata.repo), from, to, beads, done, counted, progress, hold,
       kinds: [...kinds].map(([k, c]) => ({ role: k.split("|")[0], harness: harnessOf(k.split("|")[1]), n: c })).sort((a, b) => (a.role === b.role ? b.n - a.n : a.role === "worker" ? -1 : 1)),
-      state: { tone: st[0], text: st[1], say: st[2] }, about: { lines: top.map((b) => ({ text: b.title, state: live || b.state === "closed" ? b.state : "" })), more: told.length - top.length } };
+      state: { tone: st[0], text: st[1], say: st[2] }, about: { progress: showProgress, lines: top.map((b) => ({ text: b.title, state: live || b.state === "closed" ? b.state : "" })), more: told.length - top.length } };
   }).sort((a, b) => b.from - a.from);
 }
 export const length = (s) => took(s.from, s.to);

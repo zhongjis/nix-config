@@ -139,6 +139,26 @@ db.deps.b1 = [{ id: "b2", dependency_type: "blocks", status: "in_progress" }];
   db.noShort = false;
 }
 
+// A batch has no settlement of its own. Both reads count its targets instead.
+{
+  const original = db;
+  db = fakeDb();
+  const [batch] = db.tasks["e-new"];
+  batch.metadata = { batch: true };
+  db.tasks["e-new"] = [batch];
+  db.tasks.b1 = ["a", "b"].map((id) => ({ id, parent: "b1", status: "closed", metadata: {} }));
+  for (const child of db.tasks.b1) db.comments[child.id] = [comment(child.id, "event=settled result=succeeded", 103)];
+  const rail = async () => buildTasks((await loadSummaries(["O"], "/beads")).get("O").session);
+  const done = await rail();
+  assert.deepEqual([summary(done).done, summary(done).progress], [2, "all done"]);
+  db.tasks.b1[0].metadata.ending = "canceled";
+  assert.equal(summary(await rail()).progress, "all done · 1 canceled");
+  db.tasks.b1[1].metadata.ending = "canceled";
+  const canceled = buildTasks(await loadEpic(session.epic, "/beads", all()));
+  assert.equal(summary(canceled).progress, "2 canceled");
+  db = original;
+}
+
 // A replacement link names the new task without becoming a prerequisite.
 {
   const task = db.tasks["e-new"][0];
@@ -146,7 +166,7 @@ db.deps.b1 = [{ id: "b2", dependency_type: "blocks", status: "in_progress" }];
   task.close_reason = "Replaced by b2";
   task.dependencies = [{ issue_id: "b1", depends_on_id: "b2", type: "supersedes" }];
   const [row] = buildTasks((await loadSession("O", "/beads")).session);
-  assert.deepEqual([row.reason, row.waitsOn], ["Two", []]);
+  assert.deepEqual([row.reason, row.waitsOn], ["Replaced by: Two", []]);
   task.metadata.ending = "canceled";
   task.close_reason = "Skip this change";
   assert.equal(buildTasks((await loadSession("O", "/beads")).session)[0].reason, "Skip this change");

@@ -660,9 +660,10 @@ export class Wide {
   about(t, s) {
     const el = v_flex().min_w(0).text_size(BODY).line_height("20px"), p = (text, color) => div().min_w(0).max_w(760).truncate().text_color(color).child(text);
     if (!s.beads.length) return el.child(p("Ended before it had beads, so there is nothing to open.", t.muted));
+    if (s.about.progress) el.child(p(s.progress, t.muted));
     if (s.beads.length === 1) {
       const say = gist(this.whole.get(s.id)?.session?.beads[0]);
-      return el.child(div().max_w(760).max_h(40).overflow_hidden().child(s.beads[0].title)).when(Boolean(say), (e) => e.child(div().max_w(640).max_h(36).overflow_hidden().mt(2).text_size(META).line_height("18px").text_color(t.muted).child(say)));
+      return el.child(div().max_w(760).max_h(40).overflow_hidden().child(s.beads[0].title)).when(Boolean(say), (e) => e.child(div().max_w(640).max_h(s.about.progress ? 18 : 36).overflow_hidden().mt(2).text_size(META).line_height("18px").text_color(t.muted).child(say)));
     }
     return el.children(s.about.lines.map((l) => p(l.text, { run: t.working, no: t.muted, closed: t.muted }[l.state] ?? t.foreground))).when(s.about.more > 0, (e) => e.child(p(`and ${s.about.more} more`, t.muted)));
   }
@@ -781,7 +782,7 @@ export class Wide {
     const row = (a) => { const st = m.state(a, at); return h_flex().h(20).gap(8).items_center().min_w(0).text_size(META).child(this.mark(t, m, a, st)).child(h_flex().gap(6).flex_none().child(div().font_medium().child(shortName(a))).when(a.role === "reviewer", (e) => e.child(div().text_color(t.muted).child(`Round ${a.round}`))))
       .child(cut(agentLine(m, a, at, this.said(m, a))).flex_1().text_color(st === "working" ? t.foreground : t.muted)).child(div().flex_none().text_color(t.muted).child(took(0, m.worked(a, at)))); };
     const tie = (label, ids) => {
-      const left = label === "Waits on" ? ids.filter((d) => s.by[d].turn !== "done") : ids, met = ids.length - left.length;
+      const left = label === "Waits on" ? ids.filter((d) => x.waitsOn.some((w) => w.id === d)) : ids, met = ids.length - left.length;
       return h_flex().gap(12).items_start().text_size(META).text_color(t.muted).child(div().w(56).flex_none().line_height("20px").child(label)).child(h_flex().flex_1().min_w(0).gap(4).flex_wrap().items_center().min_h(20)
         .children(left.slice(0, 3).map((d) => this.chip(t, m, s, d, `pv-${label}`))).when(left.length > 3, (e) => e.child(`${left.length - 3} more`)).when(met > 0, (e) => e.child(left.length ? `${met} closed` : `Nothing now, ${met} closed`)));
     };
@@ -934,7 +935,7 @@ export class Wide {
 
   lane(el, cx, t, m, s, at, id, { act, wide, SW, lh }) {
     const x = s.by[id], ink = turnColor(t, x), hue = act && this.tone(t, act), run = m.running(id, at), list = m.seenBy(id, at), px = wide.X(at), slim = wide.slim;
-    const wait = list.length || x.turn === "done" ? [] : m.deps[id].filter((d) => s.by[d].turn !== "done");
+    const wait = list.length || x.turn === "done" ? [] : x.waitsOn;
     if (hue) el.bg(tint(hue, "0d"));
     const inside = this.appear(div().absolute().left(0).top(0).w(SW).h(lh), `lane-${id}`, cx);
     inside.child(div().absolute().left(0).top(lh - 1).w(SW).h(1).bg(t.border));
@@ -946,7 +947,7 @@ export class Wide {
     this.trace(inside, t, m, id, at, wide.X, lh);
     if (run.length) inside.child(h_flex().absolute().left(px - 9).top((lh - 1) / 2 - 9).gap(3).children(run.map((a) => this.mark(t, m, a, "working"))));
     else if (wait.length && !slim) {
-      const text = `Waits on ${wait.slice(0, 3).map((d) => m.key[d]).join(", ")}${wait.length > 3 ? ` and ${wait.length - 3} more` : ""}`, left = m.ax(at) > 0.4;
+      const text = `Waits on ${wait.slice(0, 3).map((d) => d.key).join(", ")}${wait.length > 3 ? ` and ${wait.length - 3} more` : ""}`, left = m.ax(at) > 0.4;
       inside.child(h_flex().absolute().top(0).h(lh - 1).items_center().text_size(META).text_color(t.muted).when(left, (e) => e.left(wide.x0).w(Math.max(0, px - wide.x0 - 10)).justify_end()).when(!left, (e) => e.left(px + 10).w(Math.max(0, SW - px - 20))).child(cut(text)));
     }
     return el.child(inside);
@@ -1075,12 +1076,12 @@ export class Wide {
   }
 
   nobody(t, m, s, id) {
-    const x = s.by[id], wait = m.deps[id].filter((d) => s.by[d].turn !== "done");
+    const x = s.by[id], wait = x.waitsOn.filter((d) => s.by[d.id]);
     const [head, text] = x.turn === "done" ? ["No agent worked on this bead", "It was closed without a worker or a reviewer."] : wait.length ? ["No agent yet", `A worker can start when ${wait.length > 1 ? "these are" : "this is"} done:`]
       : ["No agent yet", "Nothing blocks this bead. The orchestrator has not started a worker."];
     return v_flex().items_center().p(18).rounded(10).bg(t.canvas).child(h_flex().h(30).px(12).gap(7).items_center().rounded(8).border(1.5).border_color(t.accent).bg(t.popover).text_size(META).font_semibold().child(this.logo(t, "orch", this.orchHarness(m), "idle", { size: 16 })).child("Orchestrator"))
       .child(div().w(1.5).h(26).bg(t.input)).child(v_flex().max_w(280).px(18).py(16).gap(8).items_center().text_center().rounded(10).border(1.5).border_dashed().border_color(t.input).text_color(t.muted).child(div().font_semibold().text_color(t.foreground).child(head)).child(text)
-        .when(wait.length > 0 && x.turn !== "done", (e) => e.child(h_flex().gap(6).flex_wrap().justify_center().children(wait.map((d) => this.chip(t, m, s, d, "none", 24))))));
+        .when(wait.length > 0 && x.turn !== "done", (e) => e.child(h_flex().gap(6).flex_wrap().justify_center().children(wait.map((d) => this.chip(t, m, s, d.id, "none", 24))))));
   }
 
   // ----- the feed and the strip --------------------------------------------------------------------------------------

@@ -20,7 +20,7 @@
 //                                  ready event, else metadata pr_url), 4 ready (a ready event newer than the latest
 //                                  instruction and report), 5 merged (merged_sha or a current merge event), 6 settled
 //                                  (closed in Beads).
-//                                round: number; report: current report kind or null; pr, head: string | null; ready, merged, settled: boolean;
+//                                round: number; report: current report kind or null; pr, head: string | null; ready, merged, settled, batch: boolean;
 //                                result: succeeded, canceled, replaced, handed-off, abandoned or closed | null;
 //                                hold: metadata blocked_reason (or "blocked" for a blocked bead) | null;
 //                                holdQuestion: what the newest `blocked reason=needs-user` event by the
@@ -49,7 +49,7 @@
 //                                Worker = { name, address | null, status, term | null, hibernated | null }
 //                                  status: the agents() word, else the terminal's (error -> "blocked"), else
 //                                  "hibernated" / "ended" / "failed" (a finished terminal);
-//                                waitsOn: [{ id, key, status }] prerequisites ("blocks") not closed;
+//                                waitsOn: [{ id, key, status }] open, canceled or replaced prerequisites ("blocks");
 //                                blocks: [{ id, key }] tasks that wait on this one; slotWait: boolean;
 //                                turn: turnOf(task).
 //   eventsFor(comments)          eventsOf(comments), parsed once per list object; knownEvents(comments, events) stores the
@@ -60,8 +60,8 @@
 //                                | "queued" (not dispatched) | "orch" (newest report newer than the newest
 //                                dispatched or re-instructed) | "worker".
 //   summary(tasks)               { total, counted, done, ready, merged, inPr, you, waiting, working, text }:
-//                                only a successful settlement is done. Canceled, replaced, handed-off and abandoned
-//                                tasks drop out of `counted` (total keeps them);
+//                                batch targets count instead of the batch. Only successful settlements are done;
+//                                counted includes them and open tasks, total includes other endings too;
 //                                ready = a PR ready (ready event newer than instructions and reports) and not merged; merged = tasks
 //                                merged, inPr = PR open and not merged, you/waiting = tasks whose turn is that, working = a live worker or reviewer working.
 //                                text, what needs you first, then what moves, then progress: "your turn on ABC-12"
@@ -102,6 +102,9 @@ const lastIndex = (events, test) => {
 };
 const named = (...names) => (e) => names.includes(e.name);
 
+export const isBatch = (bead) => String(bead.metadata?.batch) === "true";
+const neutralEnding = (ending) => ending === "canceled" || ending === "replaced";
+
 export function lifecycle(bead, events, reviews = []) {
   const md = bead?.metadata ?? {};
   const round = Number(md.review_round) || 0;
@@ -122,7 +125,7 @@ export function lifecycle(bead, events, reviews = []) {
   if (settled) {
     const last = events.findLast(named("settled", "handed-off", "adopted", "dispatched", "re-instructed"));
     const outcome = last?.name === "settled" ? last.fields.result : null;
-    if (md.ending === "canceled" || md.ending === "replaced") result = md.ending;
+    if (neutralEnding(md.ending)) result = md.ending;
     else if (last?.name === "handed-off") result = "handed-off";
     else result = outcome === "succeeded" || outcome === "abandoned" ? outcome : "closed";
   }
@@ -144,6 +147,7 @@ export function lifecycle(bead, events, reviews = []) {
     ready,
     merged,
     settled,
+    batch: isBatch(bead),
     result,
     hold: md.blocked_reason || (bead?.status === "blocked" ? "blocked" : null),
     holdQuestion: asked ? questionOf(asked) || null : null,
@@ -216,7 +220,7 @@ export function buildTasks({ epic, beads, deps = {}, reviews = {}, comments = {}
     });
     const waitsOn = prereqs(bead.id)
       .map((d) => ({ id: d.id, key: keyOf(d.id), status: byId.get(d.id)?.status ?? d.status }))
-      .filter((d) => d.status !== "closed");
+      .filter((d) => d.status !== "closed" || neutralEnding(byId.get(d.id)?.metadata?.ending));
     const lastDispatch = lastIndex(events, named("dispatched", "handed-off", "adopted"));
     const slotWait = lastIndex(events, (e) => e.name === "queued" && e.fields.needs === "slot") > lastDispatch;
     const newest = events.at(-1);
@@ -225,7 +229,7 @@ export function buildTasks({ epic, beads, deps = {}, reviews = {}, comments = {}
       id: bead.id,
       key: taskKey(bead),
       title: bead.title ?? "",
-      reason: life.result === "canceled" || life.result === "replaced" ? replacements.join(", ") || bead.close_reason : null,
+      reason: replacements.length ? `Replaced by: ${replacements.join(", ")}` : neutralEnding(life.result) ? bead.close_reason : null,
       url: /^https?:\/\//.test(bead.external_ref ?? "") ? bead.external_ref : null,
       status: bead.status ?? "",
       life,
@@ -269,14 +273,17 @@ export function turnOf(task) {
   return life.report || life.ready || ["failed", "ended", "hibernated"].includes(worker?.status) ? "orch" : "worker";
 }
 
-export function summary(tasks) {
+export function summary(rows) {
+  // A batch groups its targets; it isn't another unit of work.
+  const tasks = rows.filter((t) => !t.life.batch);
   const count = (test) => tasks.filter(test).length;
   const total = tasks.length;
   const settled = (t, ...results) => t.life.settled && results.includes(t.life.result);
   const canceled = count((t) => settled(t, "canceled"));
   const replaced = count((t) => settled(t, "replaced"));
   const handed = count((t) => settled(t, "handed-off"));
-  const counted = total - canceled - replaced - handed - count((t) => settled(t, "abandoned"));
+  const closed = count((t) => settled(t, "closed"));
+  const counted = count((t) => !t.life.settled || t.life.result === "succeeded");
   const done = count((t) => settled(t, "succeeded"));
   const ready = count((t) => t.life.ready && Boolean(t.life.pr) && !t.life.merged && !t.life.settled);
   const merged = count((t) => t.life.merged);
@@ -291,7 +298,7 @@ export function summary(tasks) {
   if (ready) parts.push(`${ready} ${ready === 1 ? "PR" : "PRs"} ready`);
   const activity = done === counted ? "" : parts.join(" · ");
   const progress = [!counted ? "" : done === counted ? "all done" : `${done}/${counted} done`,
-    canceled && `${canceled} canceled`, replaced && `${replaced} replaced`, handed && `${handed} handed off`].filter(Boolean).join(" · ");
+    canceled && `${canceled} canceled`, replaced && `${replaced} replaced`, handed && `${handed} handed off`, closed && `${closed} closed`].filter(Boolean).join(" · ");
   const text = [activity, progress].filter(Boolean).join(" · ");
   return { total, counted, done, ready, merged, inPr, you, waiting, working, activity, progress, text };
 }

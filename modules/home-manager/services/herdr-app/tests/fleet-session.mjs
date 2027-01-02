@@ -43,6 +43,13 @@ const old = bead("old", { status: "closed", closed_at: at(65), metadata: { endin
 const ended = listSessions({ rows: [epic, a, old], acts, now: m(310) })[0];
 assert.deepEqual([ended.done, ended.counted, ended.progress], [1, 1, "all done · 1 replaced"]);
 assert.equal(listSessions({ rows: [epic, a], now: m(310) })[0].state.text, "Closed");
+const legacy = listSessions({ rows: [epic, a, ...Array.from({ length: 10 }, (_, i) => bead(`closed-${i}`, { status: "closed" }))], acts })[0];
+assert.deepEqual([legacy.counted, legacy.progress], [1, "all done · 10 closed"]);
+const batch = bead("batch", { status: "closed", metadata: { batch: "true" } });
+const canceled = { ending: "canceled" };
+const grouped = (metadata) => listSessions({ rows: [epic, batch, { ...a, parent: batch.id, metadata }, { ...old, parent: batch.id, metadata: canceled }], acts })[0];
+assert.equal(grouped({}).progress, "all done · 1 canceled");
+assert.equal(grouped(canceled).progress, "2 canceled");
 const past = openSession({ session: { ...session, beads: [a, b, c, old] }, terms, live: true, now: m(310) });
 assert.equal(past.at(m(61)).sum.progress, "1/4 done");
 assert.equal(past.at(m(66)).sum.progress, "1/3 done · 1 replaced");

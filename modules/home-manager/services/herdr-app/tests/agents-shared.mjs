@@ -165,10 +165,14 @@ assert.deepEqual([readyLife.stop, readyLife.ready, readyLife.head], [4, true, "b
 assert.equal(life({}, [c("event=ready head=b", 1), c("event=report kind=pushed head=c", 2, "w-a")]).ready, false);
 assert.equal(life({ metadata: { merged_sha: "0".repeat(40) } }, []).stop, 5);
 assert.equal(life({}, [c("event=merged merged_sha=" + "1".repeat(40), 1)]).merged, true);
+for (const ending of ["canceled", "replaced"]) {
+  const [next] = buildTasks({ beads: [{ id: "next" }, { id: "old", status: "closed", metadata: { ending } }], deps: { next: [{ id: "old", status: "closed" }] } });
+  assert.equal(turnWord(next), "Waits on old");
+}
 for (const result of ["failed", "blocked", "uncertain"]) {
   const old = life({ status: "closed" }, [c(`event=settled result=${result}`, 2)]);
   assert.equal(turnWord({ turn: "done", life: old }), "Closed");
-  assert.equal(summary([{ life: old, turn: "done" }]).text, "0/1 done");
+  assert.equal(summary([{ life: old, turn: "done" }]).text, "1 closed");
 }
 for (const ending of ["canceled", "replaced"]) {
   assert.equal(life({ status: "open", metadata: { ending } }, []).result, null);
@@ -326,7 +330,7 @@ assert.equal(summary([succeeded("A-1"), task("A-2", "done", { settled: true, res
 assert.equal(summary([succeeded("A-1"), ...endings, task("A-4", "you")]).text, "your turn on A-4 · 1/2 done · 1 canceled · 1 replaced · 1 handed off");
 assert.equal(summary([task("A-1", "you"), task("A-2", "you")]).text, "your turn on 2 tasks · 0/2 done");
 // Neither a merge nor a bare close proves success.
-assert.equal(summary([task("A-1", "done", { merged: true }), task("A-2", "done", { settled: true, result: "closed" })]).text, "0/2 done");
+assert.equal(summary([task("A-1", "done", { merged: true }), task("A-2", "done", { settled: true, result: "closed" })]).text, "0/1 done · 1 closed");
 assert.equal(summary([task("A-1", "done", { settled: true, result: "abandoned" })]).text, "", "nothing left to count");
 assert.equal(summary([]).text, "");
 // "PR ready" needs a PR: a ready event without one isn't counted.
