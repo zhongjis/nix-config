@@ -463,6 +463,7 @@ export class Wide {
   }
 
   chip(t, m, s, id, cx0, h = 20) {
+    if (!s.by[id]) return div().text_size(META).child(id);
     const ink = turnColor(t, s.by[id]);
     return h_flex().id(`go-${cx0}-${id}`).h(h).px(h > 20 ? 8 : 5).gap(5).items_center().flex_none().rounded(5).bg(t.raised).text_size(META).text_color(t.foreground).cursor_pointer()
       .role("button").accessibility_label(`Open ${m.key[id]}`).hover((e) => e.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); this.go(Math.max(2, Math.round(this.Z)), cx, id); })
@@ -723,7 +724,7 @@ export class Wide {
     // Links that look the same are one shape.
     const draw = (edges, width, color) => {
       for (const met of [false, true]) {
-        const p = PathBuilder.stroke(width), list = edges.filter(([a]) => (s.by[a].life.result === "succeeded") === met);
+        const p = PathBuilder.stroke(width), list = edges.filter(([a]) => s.by[a].met === met);
         if (!list.length) continue;
         if (!met) p.dash_array([4, 4]);
         for (const [from, to] of list) {
@@ -782,7 +783,8 @@ export class Wide {
     const row = (a) => { const st = m.state(a, at); return h_flex().h(20).gap(8).items_center().min_w(0).text_size(META).child(this.mark(t, m, a, st)).child(h_flex().gap(6).flex_none().child(div().font_medium().child(shortName(a))).when(a.role === "reviewer", (e) => e.child(div().text_color(t.muted).child(`Round ${a.round}`))))
       .child(cut(agentLine(m, a, at, this.said(m, a))).flex_1().text_color(st === "working" ? t.foreground : t.muted)).child(div().flex_none().text_color(t.muted).child(took(0, m.worked(a, at)))); };
     const tie = (label, ids) => {
-      const left = label === "Waits on" ? ids.filter((d) => x.waitsOn.some((w) => w.id === d)) : ids, met = ids.length - left.length;
+      const left = label === "Waits on" ? x.waitsOn.map((d) => d.id) : ids;
+      const met = label === "Waits on" ? ids.filter((d) => s.by[d].met).length : 0;
       return h_flex().gap(12).items_start().text_size(META).text_color(t.muted).child(div().w(56).flex_none().line_height("20px").child(label)).child(h_flex().flex_1().min_w(0).gap(4).flex_wrap().items_center().min_h(20)
         .children(left.slice(0, 3).map((d) => this.chip(t, m, s, d, `pv-${label}`))).when(left.length > 3, (e) => e.child(`${left.length - 3} more`)).when(met > 0, (e) => e.child(left.length ? `${met} closed` : `Nothing now, ${met} closed`)));
     };
@@ -894,7 +896,7 @@ export class Wide {
   branches() {
     const el = div().absolute().inset_0(), focus = this.focus();
     if (!this.time?.wide.fan) return el;
-    const { t, m, s, lanes, wide } = this.time, X = (id) => 4.5 + this.laneX(m, id, wide), Y = (id) => lanes.boxes.get(id).y - 0.5, met = ([a]) => s.by[a].life.result === "succeeded";
+    const { t, m, s, lanes, wide } = this.time, X = (id) => 4.5 + this.laneX(m, id, wide), Y = (id) => lanes.boxes.get(id).y - 0.5, met = ([a]) => s.by[a].met;
     const path = (edges, width) => {
       const p = PathBuilder.stroke(width);
       for (const [a, b] of edges) {
@@ -996,7 +998,7 @@ export class Wide {
     inside.child(h_flex().mt(16).gap(GUT).flex_1().min_h(0).items_start()
       .child(this.told(t, m, s, at, id).w(LW).h_full().flex_none()).child(agents.length ? this.tree(t, m, at, agents, RW, large).w(RW).h_full().flex_none() : this.nobody(t, m, s, id).w(RW).flex_none()));
     const ties = (label, ids) => h_flex().gap(6).flex_wrap().items_center().child(label).children(ids.map((d) => this.chip(t, m, s, d, `foot-${label}`, 24))).when(!ids.length, (e) => e.child("nothing"));
-    inside.child(h_flex().flex_none().mt(16).pt(14).gap(28).flex_wrap().border_t_1().border_color(t.border).text_size(META).text_color(t.muted).child(ties("Waits on", m.deps[id])).child(ties("Unblocks", m.outs[id])));
+    inside.child(h_flex().flex_none().mt(16).pt(14).gap(28).flex_wrap().border_t_1().border_color(t.border).text_size(META).text_color(t.muted).child(ties("Waits on", x.waitsOn.map((d) => d.id))).child(ties("Unblocks", m.outs[id])));
     return el.child(inside);
   }
 
@@ -1076,8 +1078,8 @@ export class Wide {
   }
 
   nobody(t, m, s, id) {
-    const x = s.by[id], wait = x.waitsOn.filter((d) => s.by[d.id]);
-    const [head, text] = x.turn === "done" ? ["No agent worked on this bead", "It was closed without a worker or a reviewer."] : wait.length ? ["No agent yet", `A worker can start when ${wait.length > 1 ? "these are" : "this is"} done:`]
+    const x = s.by[id], wait = x.waitsOn;
+    const [head, text] = x.turn === "done" ? ["No agent worked on this bead", "It was closed without a worker or a reviewer."] : wait.length ? ["No agent yet", "Blocked by:"]
       : ["No agent yet", "Nothing blocks this bead. The orchestrator has not started a worker."];
     return v_flex().items_center().p(18).rounded(10).bg(t.canvas).child(h_flex().h(30).px(12).gap(7).items_center().rounded(8).border(1.5).border_color(t.accent).bg(t.popover).text_size(META).font_semibold().child(this.logo(t, "orch", this.orchHarness(m), "idle", { size: 16 })).child("Orchestrator"))
       .child(div().w(1.5).h(26).bg(t.input)).child(v_flex().max_w(280).px(18).py(16).gap(8).items_center().text_center().rounded(10).border(1.5).border_dashed().border_color(t.input).text_color(t.muted).child(div().font_semibold().text_color(t.foreground).child(head)).child(text)

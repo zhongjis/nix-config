@@ -169,6 +169,18 @@ for (const ending of ["canceled", "replaced"]) {
   const [next] = buildTasks({ beads: [{ id: "next" }, { id: "old", status: "closed", metadata: { ending } }], deps: { next: [{ id: "old", status: "closed" }] } });
   assert.equal(turnWord(next), "Waits on old");
 }
+// A closed batch waits on the endpoint of a replacement chain, not on the batch or its old targets.
+{
+  const replaced = (id, next) => ({ id, status: "closed", metadata: { ending: "replaced" }, supersedes: [next] });
+  const wait = (status, ending) => {
+    const [next, batch] = buildTasks({ beads: [
+      { id: "next" }, { id: "batch", status: "closed", metadata: { batch: "true" } },
+      { ...replaced("old", "middle"), parent: "batch" }, replaced("middle", "last"), { id: "last", status, metadata: { ending } },
+    ], deps: { next: [{ id: "batch", status: "closed" }] } });
+    return [turnWord(next), batch.met];
+  };
+  assert.deepEqual([wait("open"), wait("closed", "canceled"), wait("closed")], [["Waits on last", false], ["Waits on last", false], ["Queued", true]]);
+}
 for (const result of ["failed", "blocked", "uncertain"]) {
   const old = life({ status: "closed" }, [c(`event=settled result=${result}`, 2)]);
   assert.equal(turnWord({ turn: "done", life: old }), "Closed");

@@ -49,7 +49,8 @@
 //                                Worker = { name, address | null, status, term | null, hibernated | null }
 //                                  status: the agents() word, else the terminal's (error -> "blocked"), else
 //                                  "hibernated" / "ended" / "failed" (a finished terminal);
-//                                waitsOn: [{ id, key, status }] open, canceled or replaced prerequisites ("blocks");
+//                                met: satisfies a blocks edge; waitsOn: [{ id, key, status }] unresolved prerequisites
+//                                  (for a closed batch, the children or replacement endpoints holding it);
 //                                blocks: [{ id, key }] tasks that wait on this one; slotWait: boolean;
 //                                turn: turnOf(task).
 //   eventsFor(comments)          eventsOf(comments), parsed once per list object; knownEvents(comments, events) stores the
@@ -199,6 +200,21 @@ export function buildTasks({ epic, beads, deps = {}, reviews = {}, comments = {}
   const byId = new Map(taskBeads.map((b) => [b.id, b]));
   const keyOf = (id) => (byId.has(id) ? taskKey(byId.get(id)) : id);
   const prereqs = (id) => (deps[id] ?? []).filter((d) => !d.type || d.type === "blocks");
+  // A direct cancellation or replacement breaks its edge. A batch keeps the edge and follows replacements instead.
+  const holds = new Map();
+  for (const b of taskBeads) {
+    if (b.status !== "closed" || neutralEnding(b.metadata?.ending)) holds.set(b.id, [b.id]);
+    else if (isBatch(b)) {
+      const pending = new Set(taskBeads.filter((c) => c.parent === b.id).map((c) => c.id)), blocked = [];
+      // Set iteration visits newly added links once, even for shared endpoints or cycles.
+      for (const id of pending) {
+        const child = byId.get(id);
+        if (child?.status !== "closed" || child.metadata?.ending === "canceled") blocked.push(id);
+        else if (child.metadata?.ending === "replaced") for (const next of child.supersedes ?? []) pending.add(next);
+      }
+      if (blocked.length) holds.set(b.id, blocked);
+    }
+  }
   const tasks = taskBeads.map((bead) => {
     const events = eventsFor(comments[bead.id]);
     const time = (b) => Date.parse(b.created_at ?? "") || 0;
@@ -218,9 +234,12 @@ export function buildTasks({ epic, beads, deps = {}, reviews = {}, comments = {}
       const worker = workerOf(rb.assignee || sent?.fields.agent, sent?.fields.terminal, ctx, open);
       return { bead: rb, round, open, worker, events: revEvents };
     });
-    const waitsOn = prereqs(bead.id)
-      .map((d) => ({ id: d.id, key: keyOf(d.id), status: byId.get(d.id)?.status ?? d.status }))
-      .filter((d) => d.status !== "closed" || neutralEnding(byId.get(d.id)?.metadata?.ending));
+    const waiting = new Map();
+    for (const dep of prereqs(bead.id)) {
+      if (!byId.has(dep.id) && dep.status !== "closed") waiting.set(dep.id, dep.status);
+      for (const id of holds.get(dep.id) ?? []) waiting.set(id, byId.get(id)?.status);
+    }
+    const waitsOn = [...waiting].map(([id, status]) => ({ id, key: keyOf(id), status }));
     const lastDispatch = lastIndex(events, named("dispatched", "handed-off", "adopted"));
     const slotWait = lastIndex(events, (e) => e.name === "queued" && e.fields.needs === "slot") > lastDispatch;
     const newest = events.at(-1);
@@ -235,6 +254,7 @@ export function buildTasks({ epic, beads, deps = {}, reviews = {}, comments = {}
       life,
       worker,
       reviewers,
+      met: !holds.has(bead.id),
       waitsOn,
       blocks: [],
       slotWait,
